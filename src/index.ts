@@ -1,4 +1,5 @@
 import path from 'node:path'
+import crypto from 'node:crypto'
 import { Context, Schema, h, type Bot, type Session } from 'koishi'
 import { SqliteDatabase } from './db/sqlite'
 import { runMigrations } from './db/migrations'
@@ -7,13 +8,34 @@ import { LlmClient } from './llm/client'
 import { SummaryPipeline } from './summary/pipeline'
 import { CatchupService } from './summary/catchup'
 import { FollowupService } from './summary/followup'
-import { PuppeteerReportRenderer, RenderError } from './render/puppeteer'
+import { AgenticSearchService } from './search/agent'
+import { executeFastSearch, parseSearchQuery } from './search/syntax'
+import {
+  PuppeteerReportRenderer,
+  RenderError,
+  collectSearchMediaDataUris,
+} from './render/puppeteer'
+import {
+  buildSearchStandaloneHtml,
+  chooseSearchDisplayMode,
+  toSearchCardItems,
+} from './render/search-card'
+import { buildMergedForwardFragment } from './delivery/forward'
 import { ArtifactStore } from './storage/artifacts'
 import { ReportDispatcher, type DeliveryTarget } from './delivery/dispatcher'
 import { SummaryScheduler } from './scheduler/cron'
 import { formatGuildResolveError, resolveGuildTarget } from './utils/guild-resolver'
 import { parseTimeWindow } from './utils/time-window'
-import { DEFAULT_CONFIG, type OneBotInternalLike, type RenderedPage, type YttriumConfig } from './types'
+import { formatTimeHm } from './summary/preprocess'
+import { sanitizeHttpUrl } from './utils/sanitize'
+import {
+  DEFAULT_CONFIG,
+  type OneBotInternalLike,
+  type RenderedPage,
+  type SearchCardViewModel,
+  type SearchDisplayMode,
+  type YttriumConfig,
+} from './types'
 
 export const name = 'yttrium'
 export const inject = {
@@ -86,6 +108,12 @@ export const Config: Schema<YttriumConfig> = Schema.object({
     enableChineseAliases: Schema.boolean().default(DEFAULT_CONFIG.commands.enableChineseAliases),
     enableShortAliases: Schema.boolean().default(DEFAULT_CONFIG.commands.enableShortAliases),
   }).default(DEFAULT_CONFIG.commands),
+  search: Schema.object({
+    maxAgentRounds: Schema.number().min(1).max(12).default(DEFAULT_CONFIG.search.maxAgentRounds),
+    maxToolResultItems: Schema.number().min(5).max(100).default(DEFAULT_CONFIG.search.maxToolResultItems),
+    defaultSearchLimit: Schema.number().min(5).max(100).default(DEFAULT_CONFIG.search.defaultSearchLimit),
+    defaultCardMaxItems: Schema.number().min(3).max(30).default(DEFAULT_CONFIG.search.defaultCardMaxItems),
+  }).default(DEFAULT_CONFIG.search),
   guildAliases: Schema.dict(Schema.string()).default({}),
   routes: Schema.dict(
     Schema.object({
@@ -154,6 +182,12 @@ export function apply(ctx: Context, config: YttriumConfig): void {
     llm,
     config: config.followup,
     tzOffsetMinutes: config.summary.tzOffsetMinutes,
+  })
+  const agentSearch = new AgenticSearchService({
+    iridium: ctx.iridium,
+    repo,
+    llm,
+    config: config.search,
   })
   const renderer = new PuppeteerReportRenderer(() => ctx.puppeteer, config.render)
   const dispatcher = new ReportDispatcher({
@@ -389,6 +423,258 @@ export function apply(ctx: Context, config: YttriumConfig): void {
     }
   })
 
+  const resolveDisplayOverride = (opts?: {
+    image?: boolean
+    forward?: boolean
+    text?: boolean
+    html?: boolean
+  }): SearchDisplayMode => {
+    if (opts?.html) return 'html'
+    if (opts?.image) return 'image'
+    if (opts?.forward) return 'forward'
+    if (opts?.text) return 'text'
+    return 'auto'
+  }
+
+  const sendSearchOutput = async (params: {
+    session: Session
+    vm: SearchCardViewModel
+    mode: Exclude<SearchDisplayMode, 'auto'>
+    textFallback: string
+    citedSeqs: number[]
+    question: string
+    answerText: string
+  }): Promise<string | void> => {
+    const { session, vm, mode } = params
+    const sentIds: string[] = []
+
+    if (mode === 'html') {
+      const mediaMap = await collectSearchMediaDataUris(vm, ctx.iridium)
+      const html = buildSearchStandaloneHtml(vm, mediaMap)
+      const rel = await artifacts.saveReportHtml(vm.guildId, vm.id, html)
+      return `已导出检索结果 HTML：${path.resolve(artifactsDir, rel)}`
+    }
+
+    if (mode === 'image') {
+      let pages: RenderedPage[]
+      try {
+        const mediaMap = await collectSearchMediaDataUris(vm, ctx.iridium)
+        pages = await renderer.renderSearchCard(vm, mediaMap)
+      } catch (err) {
+        if (err instanceof RenderError) {
+          logger.error(err.message, err.causeError)
+          return `检索结果长图渲染失败：${err.message}。已按策略中止文本降级发送（如需纯文本请加 --text）。`
+        }
+        throw err
+      }
+      const target: DeliveryTarget = {
+        channelId: session.channelId ?? vm.guildId,
+        guildId: session.guildId ?? null,
+      }
+      sentIds.push(...(await sendPagesViaBot(session.bot!, target, pages)))
+      // Optionally append clickable plain URLs beneath image cards when links exist
+      if (vm.clickableLinks.length > 0) {
+        const linkLines = vm.clickableLinks
+          .slice(0, 5)
+          .map((l) => `- ${sanitizeHttpUrl(l.url)}`)
+          .filter(Boolean)
+        if (linkLines.length > 0) {
+          const linkSent = await session.send(`相关链接：\n${linkLines.join('\n')}`)
+          sentIds.push(...extractSentIds(linkSent))
+        }
+      }
+    } else if (mode === 'forward') {
+      const fragment = buildMergedForwardFragment(
+        vm.items,
+        vm.tzOffsetMinutes,
+        `${vm.guildName} · ${vm.query}（共命中 ${vm.totalMatched} 条）${vm.answer ? `\n${vm.answer}` : ''}`,
+      )
+      const sent = await session.send(fragment)
+      sentIds.push(...extractSentIds(sent))
+    } else {
+      const sent = await session.send(params.textFallback)
+      sentIds.push(...extractSentIds(sent))
+    }
+
+    if (sentIds.length > 0) {
+      repo.recordDelivery({
+        kind: 'search',
+        refId: vm.id,
+        sourceGuildId: vm.guildId,
+        targetGuildId: session.guildId ?? null,
+        targetChannelId: session.channelId ?? vm.guildId,
+        sentMsgIds: sentIds,
+        context: {
+          question: params.question,
+          answer: params.answerText,
+          citedSeqs: params.citedSeqs,
+        },
+      })
+    }
+  }
+
+  // Command: yttrium.search (zero LLM, fast orthogonal syntax)
+  const searchCmd = ctx
+    .command('yttrium.search <query:text>', '快捷正交历史检索（零 LLM）', { authority })
+    .option('guild', '-g <target:string> 目标群号、群名或别名')
+    .option('limit', '-n <count:number> 返回条数')
+    .option('image', '--image 强制长图输出')
+    .option('forward', '--forward 强制合并转发输出')
+    .option('text', '--text 强制纯文本输出')
+    .option('html', '--html 导出单页 HTML')
+    .option('recalled', '--recalled 包含已撤回消息')
+    .option('bot', '--bot 包含机器人消息')
+  if (config.commands.enableChineseAliases) searchCmd.alias('搜群')
+  if (config.commands.enableShortAliases) searchCmd.alias('yt.search')
+
+  searchCmd.action(async ({ session, options }, rawQuery) => {
+    if (!session || !session.bot) return
+    const targetGuild = resolveGuildForSession(options?.guild, session)
+    if (!targetGuild.ok) return targetGuild.message
+
+    const parsed = parseSearchQuery(rawQuery ?? '', {
+      now: Date.now(),
+      tzOffsetMinutes: config.summary.tzOffsetMinutes,
+    })
+    const limit = Math.min(100, Math.max(1, options?.limit ?? config.search.defaultSearchLimit))
+    const res = executeFastSearch(ctx.iridium, parsed, {
+      guildIds: [targetGuild.guildId],
+      limit,
+      includeRecalled: options?.recalled ? true : undefined,
+      includeBot: options?.bot ? true : undefined,
+    })
+
+    if (res.total === 0) {
+      return `在「${targetGuild.displayName}」全量记录中未找到匹配「${rawQuery}」的消息。`
+    }
+
+    const linkBySeq = new Map<number, Array<{ url: string; domain: string; title: string | null }>>()
+    for (const l of res.links) {
+      const list = linkBySeq.get(l.msg_seq) ?? []
+      list.push({ url: l.url, domain: l.domain, title: l.title })
+      linkBySeq.set(l.msg_seq, list)
+    }
+
+    const items = toSearchCardItems(res.messages, linkBySeq)
+    const hasImages = items.some((i) => i.mediaSha256s.length > 0)
+    const isLinkOrFileHeavy = Boolean(parsed.linkDomain || parsed.hasLink || parsed.hasFile)
+    const requested = resolveDisplayOverride(options)
+    const mode = chooseSearchDisplayMode({
+      requested,
+      kind: 'fast',
+      answerLength: 0,
+      itemCount: items.length,
+      hasImages,
+      isLinkOrFileHeavy,
+    })
+
+    const clickableLinks = res.links
+      .map((l) => {
+        const safe = sanitizeHttpUrl(l.url)
+        return safe ? { url: safe, domain: l.domain, title: l.title } : null
+      })
+      .filter((x): x is { url: string; domain: string; title: string | null } => Boolean(x))
+      .slice(0, 8)
+
+    const vm: SearchCardViewModel = {
+      id: `srch_${targetGuild.guildId}_${crypto.randomBytes(3).toString('hex')}`,
+      guildId: targetGuild.guildId,
+      guildName: targetGuild.displayName,
+      query: rawQuery ?? '',
+      subtitle: `全库共命中 ${res.total} 条（展示 ${items.length} 条）`,
+      totalMatched: res.total,
+      highlightTerms: parsed.highlightTerms,
+      items: mode === 'image' ? items.slice(0, config.search.defaultCardMaxItems) : items,
+      clickableLinks,
+      tzOffsetMinutes: config.summary.tzOffsetMinutes,
+      createdAt: Date.now(),
+    }
+
+    const textLines = items.slice(0, 10).map((it) => {
+      const d = new Date(it.timestamp + config.summary.tzOffsetMinutes * 60_000)
+      const dateStr = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`
+      const hm = formatTimeHm(it.timestamp, config.summary.tzOffsetMinutes)
+      return `[${dateStr} ${hm} · ${it.senderName} #${it.seq}] ${it.text}`
+    })
+    const textFallback = `【${targetGuild.displayName}】共命中 ${res.total} 条：\n${textLines.join('\n')}`
+
+    return sendSearchOutput({
+      session,
+      vm,
+      mode,
+      textFallback,
+      citedSeqs: items.map((i) => i.seq),
+      question: rawQuery ?? '',
+      answerText: textFallback,
+    })
+  })
+
+  // Command: yttrium.ask (Natural-language Agentic Search, 3-tier progressive recall)
+  const askCmd = ctx
+    .command('yttrium.ask <question:text>', '自然语言全库历史考古（Agentic Search）', { authority })
+    .option('guild', '-g <target:string> 目标群号、群名或别名')
+    .option('image', '--image 强制长图输出')
+    .option('forward', '--forward 强制合并转发输出')
+    .option('text', '--text 强制纯文本输出')
+    .option('html', '--html 导出单页 HTML')
+    .option('recalled', '--recalled 包含已撤回消息')
+  if (config.commands.enableChineseAliases) askCmd.alias('问群')
+  if (config.commands.enableShortAliases) askCmd.alias('yt.ask')
+
+  askCmd.action(async ({ session, options }, question) => {
+    if (!session || !session.bot) return
+    const targetGuild = resolveGuildForSession(options?.guild, session)
+    if (!targetGuild.ok) return targetGuild.message
+
+    const q = (question ?? '').trim()
+    if (!q) return '请输入要检索的问题。'
+
+    const res = await agentSearch.search({
+      guildId: targetGuild.guildId,
+      question: q,
+      includeRecalled: Boolean(options?.recalled),
+      tzOffsetMinutes: config.summary.tzOffsetMinutes,
+    })
+
+    const items = toSearchCardItems(res.evidenceMessages)
+    const hasImages = items.some((i) => i.mediaSha256s.length > 0)
+    const isLinkOrFileHeavy = res.clickableLinks.length >= 3
+    const requested = resolveDisplayOverride(options)
+    const mode = chooseSearchDisplayMode({
+      requested,
+      kind: 'ask',
+      answerLength: res.answer.length,
+      itemCount: items.length,
+      hasImages,
+      isLinkOrFileHeavy,
+    })
+
+    const vm: SearchCardViewModel = {
+      id: `ask_${targetGuild.guildId}_${crypto.randomBytes(3).toString('hex')}`,
+      guildId: targetGuild.guildId,
+      guildName: targetGuild.displayName,
+      query: q,
+      subtitle: `检索 ${res.roundsUsed} 轮 · 证据 ${items.length} 条`,
+      answer: res.answer,
+      totalMatched: items.length,
+      highlightTerms: res.highlightTerms,
+      items: mode === 'image' ? items.slice(0, config.search.defaultCardMaxItems) : items,
+      clickableLinks: res.clickableLinks,
+      tzOffsetMinutes: config.summary.tzOffsetMinutes,
+      createdAt: Date.now(),
+    }
+
+    return sendSearchOutput({
+      session,
+      vm,
+      mode,
+      textFallback: res.answer,
+      citedSeqs: res.citedSeqs,
+      question: q,
+      answerText: res.answer,
+    })
+  })
+
   // Quote-reply multi-turn follow-up middleware
   ctx.middleware(async (session, next) => {
     const quoteMsgId = session.quote?.id ? String(session.quote.id) : undefined
@@ -529,7 +815,19 @@ export {
   RenderError,
   SerialRenderQueue,
   collectReportMediaDataUris,
+  collectSearchMediaDataUris,
 } from './render/puppeteer'
+export {
+  buildSearchMeasureDocumentHtml,
+  buildSearchPageHtml,
+  buildSearchStandaloneHtml,
+  chooseSearchDisplayMode,
+  highlightEscapedText,
+  toSearchCardItems,
+} from './render/search-card'
+export { buildMergedForwardFragment } from './delivery/forward'
+export { AgenticSearchService } from './search/agent'
+export { executeFastSearch, parseSearchQuery, tokenizeQuery } from './search/syntax'
 export { ArtifactStore } from './storage/artifacts'
 export { ReportDispatcher } from './delivery/dispatcher'
 export { uploadImagesToGroupAlbum } from './delivery/onebot-album'

@@ -11,6 +11,7 @@ export type { EnrichedMessage, ForwardTreeNode, HydratedMediaItem, IridiumServic
 export type JsonMode = 'auto' | 'json_object' | 'prompt'
 export type ReportType = 'daily' | 'weekly' | 'monthly' | 'manual' | 'catchup'
 export type DeliveryKind = 'report' | 'search'
+export type SearchDisplayMode = 'auto' | 'image' | 'forward' | 'text' | 'html'
 
 export interface LlmSlotConfig {
   baseUrl?: string
@@ -84,6 +85,13 @@ export interface CommandsConfig {
   enableShortAliases: boolean
 }
 
+export interface SearchConfig {
+  maxAgentRounds: number
+  maxToolResultItems: number
+  defaultSearchLimit: number
+  defaultCardMaxItems: number
+}
+
 export interface YttriumConfig {
   llm: LlmConfig
   summary: SummaryConfig
@@ -92,6 +100,7 @@ export interface YttriumConfig {
   schedule: ScheduleConfig
   followup: FollowupConfig
   commands: CommandsConfig
+  search: SearchConfig
   guildAliases: Record<string, string>
   routes: Record<string, GuildRouteConfig>
 }
@@ -147,6 +156,12 @@ export const DEFAULT_CONFIG: YttriumConfig = {
     authority: 4,
     enableChineseAliases: true,
     enableShortAliases: true,
+  },
+  search: {
+    maxAgentRounds: 6,
+    maxToolResultItems: 35,
+    defaultSearchLimit: 30,
+    defaultCardMaxItems: 12,
   },
   guildAliases: {},
   routes: {},
@@ -325,6 +340,34 @@ export interface RenderedPage {
   height: number
   png: Buffer
   webp: Buffer
+}
+
+export interface SearchCardItem {
+  seq: number
+  msgId: string
+  userId: string
+  senderName: string
+  avatarSha256: string | null
+  timestamp: number
+  text: string
+  mediaSha256s: string[]
+  links: Array<{ url: string; domain: string; title: string | null }>
+  reactionCount: number
+}
+
+export interface SearchCardViewModel {
+  id: string
+  guildId: string
+  guildName: string
+  query: string
+  subtitle: string
+  answer?: string
+  totalMatched: number
+  highlightTerms: string[]
+  items: SearchCardItem[]
+  clickableLinks: Array<{ url: string; domain: string; title: string | null }>
+  tzOffsetMinutes: number
+  createdAt: number
 }
 
 export interface PuppeteerPageLike {
