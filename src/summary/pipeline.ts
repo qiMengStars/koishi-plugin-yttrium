@@ -36,6 +36,7 @@ export interface GenerateSummaryInput {
   reportType?: ReportType
   createdBy?: string | null
   force?: boolean
+  minMessagesOverride?: number
   signal?: AbortSignal
 }
 
@@ -300,7 +301,9 @@ export class SummaryPipeline {
       topLimit: 8,
     })
 
-    if (!input.force && stats.totalMessages < config.minMessagesForSummary) {
+    const minMessages = input.minMessagesOverride ?? config.minMessagesForSummary
+
+    if (!input.force && stats.totalMessages < minMessages) {
       return {
         skipped: true,
         reason: 'below_min_messages',
@@ -309,7 +312,7 @@ export class SummaryPipeline {
     }
 
     const messages = this.fetchAllMessages(input.guildId, input.from, input.to)
-    if (!input.force && messages.length < config.minMessagesForSummary) {
+    if (!input.force && messages.length < minMessages) {
       return {
         skipped: true,
         reason: 'below_min_messages',
@@ -328,11 +331,26 @@ export class SummaryPipeline {
       guildIds: [input.guildId],
       from: input.from,
       to: input.to,
-      limit: 100,
+      limit: 200,
     })
-    const essenceMsgIds = new Set(
-      events.filter((e) => e.type === 'essence' && e.target_id).map((e) => String(e.target_id)),
-    )
+    // Replay essence_add / essence_remove chronologically using payload_json.msgId
+    const essenceMsgIds = new Set<string>()
+    const orderedEvents = [...events].sort((a, b) => a.timestamp - b.timestamp || a.id - b.id)
+    for (const ev of orderedEvents) {
+      if (ev.type === 'essence_add' || ev.type === 'essence_remove') {
+        try {
+          const payload = JSON.parse(ev.payload_json) as { msgId?: string | number }
+          const mid = payload?.msgId !== undefined ? String(payload.msgId) : ''
+          if (!mid) continue
+          if (ev.type === 'essence_add') essenceMsgIds.add(mid)
+          else essenceMsgIds.delete(mid)
+        } catch {
+          // Ignore malformed event payload
+        }
+      } else if (ev.type === 'essence' && ev.target_id) {
+        essenceMsgIds.add(String(ev.target_id))
+      }
+    }
 
     const guildHistory = iridium.getGuildHistory(input.guildId)
     const guildName = guildHistory.names[0]?.name
@@ -554,9 +572,17 @@ export class SummaryPipeline {
         const sortedTs = anchoredMsgs.map((m) => m.timestamp).sort((a, b) => a - b)
         startTs = sortedTs[0]
         endTs = sortedTs[sortedTs.length - 1]
-        const spanMsgs = messages.filter((m) => m.timestamp >= startTs && m.timestamp <= endTs)
-        participantCount = new Set(spanMsgs.map((m) => m.user_id)).size
-        messageCount = Math.max(messageCount, spanMsgs.length)
+        // Count anchored messages + direct replies / tight +-5min neighborhood around each anchor
+        // instead of sweeping unrelated messages across the full [minTs, maxTs] span
+        const anchorMsgIds = new Set(anchoredMsgs.map((m) => m.msg_id))
+        const nearbyMsgs = messages.filter(
+          (m) =>
+            allSeqs.has(m.seq) ||
+            (m.reply_to_msg_id !== null && anchorMsgIds.has(m.reply_to_msg_id)) ||
+            anchoredMsgs.some((a) => Math.abs(m.timestamp - a.timestamp) <= 5 * 60_000),
+        )
+        participantCount = new Set(nearbyMsgs.map((m) => m.user_id)).size
+        messageCount = Math.max(anchoredMsgs.length, nearbyMsgs.length)
       }
 
       const reactionSum = anchoredMsgs.reduce((sum, m) => sum + totalReactionCount(m), 0)

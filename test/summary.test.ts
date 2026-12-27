@@ -251,6 +251,47 @@ describe('Summary preprocessing & pipeline', () => {
       expect(repo.searchTopics('部署报错')).toHaveLength(1)
     }
 
+    // Regression: essence_add / essence_remove replay via payload_json.msgId + minMessagesOverride
+    const capturedPrompts: string[] = []
+    const fetchCapture = vi.fn(async (_u: string | URL | Request, init?: RequestInit) => {
+      const b = JSON.parse(String(init?.body)) as { messages: Array<{ content: string }> }
+      capturedPrompts.push(b.messages[1]?.content ?? '')
+      return new Response(
+        JSON.stringify({
+          model: 'test',
+          choices: [{ message: { content: JSON.stringify({ title: 't', overview: 'o', topics: [], misc: [] }) } }],
+          usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+        }),
+        { status: 200 },
+      )
+    }) as unknown as typeof fetch
+    const essenceIridium = {
+      ...mockIridium,
+      getGroupEvents: () => [
+        { id: 1, guild_id: '1001', type: 'essence_add', operator_id: 'u1', target_id: 'u1', payload_json: JSON.stringify({ msgId: 'm1' }), timestamp: base + 10 },
+        { id: 2, guild_id: '1001', type: 'essence_add', operator_id: 'u1', target_id: 'u2', payload_json: JSON.stringify({ msgId: 'm2' }), timestamp: base + 20 },
+        { id: 3, guild_id: '1001', type: 'essence_remove', operator_id: 'u1', target_id: 'u2', payload_json: JSON.stringify({ msgId: 'm2' }), timestamp: base + 30 },
+      ],
+    } as unknown as IridiumServiceApi
+    const essencePipe = new SummaryPipeline({
+      iridium: essenceIridium,
+      repo,
+      llm: new LlmClient({
+        config: { default: { ...DEFAULT_CONFIG.llm.default, baseUrl: 'https://api.example.com/v1', apiKey: 'k' } },
+        fetchFn: fetchCapture,
+      }),
+      config: { ...DEFAULT_CONFIG.summary, minMessagesForSummary: 15 },
+    })
+    const overRes = await essencePipe.generate({
+      guildId: '1001',
+      from: base,
+      to: base + 3600_000,
+      minMessagesOverride: 2,
+    })
+    expect(overRes.skipped).toBe(false)
+    expect(capturedPrompts[0]).toMatch(/\[#1 .*? \[精华\]/)
+    expect(capturedPrompts[0]).not.toMatch(/\[#2 .*? \[精华\]/)
+
     db.close()
   })
 })

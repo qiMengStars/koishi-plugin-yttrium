@@ -216,6 +216,11 @@ export function apply(ctx: Context, config: YttriumConfig): void {
     }
     const resolved = resolveGuildTarget(target, ctx.iridium, config.guildAliases)
     if (resolved.status === 'matched') {
+      // If deployed with low command authority, restrict non-admins to the current group only
+      const userAuth = (session.user as { authority?: number } | undefined)?.authority ?? 0
+      if (authority < 4 && userAuth < 4 && session.guildId && resolved.guildId !== session.guildId) {
+        return { ok: false, message: '非管理员仅可查询当前群聊。' }
+      }
       return { ok: true, guildId: resolved.guildId, displayName: resolved.displayName }
     }
     return { ok: false, message: formatGuildResolveError(target, resolved) }
@@ -399,6 +404,10 @@ export function apply(ctx: Context, config: YttriumConfig): void {
     if (!session || !session.bot) return
     const vm = repo.getReportViewModel(reportId)
     if (!vm) return `未找到日报：${reportId}`
+    const userAuth = (session.user as { authority?: number } | undefined)?.authority ?? 0
+    if (authority < 4 && userAuth < 4 && session.guildId && vm.guildId !== session.guildId) {
+      return '非管理员仅可导出当前群的日报。'
+    }
 
     const wantHtml = Boolean(options?.html) || !options?.image
     const wantImage = Boolean(options?.image)
@@ -698,10 +707,15 @@ export function apply(ctx: Context, config: YttriumConfig): void {
     })
     if (!delivery) return next()
 
-    // Respect authority guard silently when restricted to admins
+    // Load authority via Koishi observeUser before checking; pass through non-matching messages with next()
     if (authority > 0) {
+      try {
+        await session.observeUser(['authority'])
+      } catch {
+        return next()
+      }
       const userAuth = (session.user as { authority?: number } | undefined)?.authority ?? 0
-      if (userAuth < authority) return
+      if (userAuth < authority) return next()
     }
 
     try {
@@ -734,13 +748,17 @@ export function apply(ctx: Context, config: YttriumConfig): void {
     config: config.schedule,
     tzOffsetMinutes: config.summary.tzOffsetMinutes,
     onRunGuild: async (guildId, _dateKey, now) => {
-      const win = parseTimeWindow('today', now, config.summary.tzOffsetMinutes)
+      // When scheduled early in the morning (hour < 6), summarize the previous full day
+      const schedHour = Number.parseInt(config.schedule.time.split(':')[0] ?? '23', 10)
+      const windowSpec = Number.isFinite(schedHour) && schedHour < 6 ? 'yesterday' : 'today'
+      const win = parseTimeWindow(windowSpec, now, config.summary.tzOffsetMinutes)
       const gen = await summaryPipeline.generate({
         guildId,
         from: win.from,
         to: win.to,
         reportType: 'daily',
         createdBy: 'schedule',
+        minMessagesOverride: config.schedule.minMessagesOverride,
       })
       if (gen.skipped) return
 
@@ -800,9 +818,9 @@ export function apply(ctx: Context, config: YttriumConfig): void {
     logger.info(`yttrium initialized (${db.driverName}) at ${dbPath}`)
   })
 
-  ctx.on('dispose', () => {
+  ctx.on('dispose', async () => {
     disposeWeb?.()
-    scheduler.stop()
+    await scheduler.stop(5000)
     db.close()
     logger.info('yttrium disposed cleanly')
   })
@@ -871,5 +889,6 @@ export {
   sanitizeDisplayName,
   sanitizeHttpUrl,
   stripInvisibleAndControl,
+  stripThinkBlocks,
   truncateGraphemes,
 } from './utils/sanitize'

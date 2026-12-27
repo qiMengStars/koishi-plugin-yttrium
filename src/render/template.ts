@@ -562,12 +562,17 @@ export function renderFooterHtml(vm: ReportViewModel, pageNum: number, totalPage
   return `<footer class="page-footer">Yttrium × Iridium · ${escapeHtml(vm.dateLabel)}${pageTag}</footer>`
 }
 
-export function buildMeasureDocumentHtml(vm: ReportViewModel, mediaMap: MediaDataUriMap): string {
+export function buildMeasureDocumentHtml(
+  vm: ReportViewModel,
+  mediaMap: MediaDataUriMap,
+  viewportWidth = 420,
+): string {
   const cards = [
     ...vm.topics.map((t) => renderTopicCardHtml(t, vm, mediaMap, false)),
     ...(vm.misc.length > 0 ? [renderMiscCardHtml(vm)] : []),
   ]
-  return `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><style>${EDITORIAL_BASE_CSS}</style></head><body><div class="page-canvas" id="root">${renderMastheadHtml(vm, mediaMap)}${renderContinuationHeaderHtml(vm, 2, 2)}${cards.join('')}${renderFooterHtml(vm, 1, 1)}</div></body></html>`
+  const widthCss = `.page-canvas{width:${Math.max(320, Math.min(720, Math.trunc(viewportWidth)))}px;}`
+  return `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><style>${EDITORIAL_BASE_CSS}${widthCss}</style></head><body><div class="page-canvas" id="root">${renderMastheadHtml(vm, mediaMap)}${renderContinuationHeaderHtml(vm, 2, 2)}${cards.join('')}${renderFooterHtml(vm, 1, 1)}</div></body></html>`
 }
 
 export function buildPageHtml(
@@ -576,6 +581,7 @@ export function buildPageHtml(
   cardIndices: number[],
   pageNum: number,
   totalPages: number,
+  viewportWidth = 420,
 ): string {
   const allCards = [
     ...vm.topics.map((t) => renderTopicCardHtml(t, vm, mediaMap, false)),
@@ -586,5 +592,6 @@ export function buildPageHtml(
       ? renderMastheadHtml(vm, mediaMap)
       : renderContinuationHeaderHtml(vm, pageNum, totalPages)
   const selected = cardIndices.map((idx) => allCards[idx] ?? '').join('')
-  return `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><style>${EDITORIAL_BASE_CSS}</style></head><body><div class="page-canvas">${header}${selected}${renderFooterHtml(vm, pageNum, totalPages)}</div></body></html>`
+  const widthCss = `.page-canvas{width:${Math.max(320, Math.min(720, Math.trunc(viewportWidth)))}px;}`
+  return `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><style>${EDITORIAL_BASE_CSS}${widthCss}</style></head><body><div class="page-canvas">${header}${selected}${renderFooterHtml(vm, pageNum, totalPages)}</div></body></html>`
 }

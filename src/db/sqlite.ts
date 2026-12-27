@@ -181,7 +181,7 @@ export class SqliteDatabase {
       const savepoint = depth === 0 ? null : `sp_${depth}`
       this.txDepth += 1
       try {
-        this.raw.exec(savepoint ? `SAVEPOINT ${savepoint}` : 'BEGIN')
+        this.raw.exec(savepoint ? `SAVEPOINT ${savepoint}` : 'BEGIN IMMEDIATE')
         const result = fn(...args) as ReturnType<T>
         this.raw.exec(savepoint ? `RELEASE SAVEPOINT ${savepoint}` : 'COMMIT')
         return result

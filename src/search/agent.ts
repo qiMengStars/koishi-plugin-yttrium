@@ -2,7 +2,13 @@ import type { EnrichedLinkRecord, MessageQuery } from 'koishi-plugin-iridium'
 import type { YttriumRepository } from '../db/repository'
 import type { ChatMessage, LlmClient, ToolDefinition } from '../llm/client'
 import type { EnrichedMessage, IridiumServiceApi, SearchConfig, TokenUsage } from '../types'
-import { formatMessageSemantics, sanitizeDisplayName, sanitizeHttpUrl, truncateGraphemes } from '../utils/sanitize'
+import {
+  formatMessageSemantics,
+  sanitizeDisplayName,
+  sanitizeHttpUrl,
+  stripThinkBlocks,
+  truncateGraphemes,
+} from '../utils/sanitize'
 import { formatTimeHm, totalReactionCount } from '../summary/preprocess'
 
 export interface AgentSearchInput {
@@ -404,10 +410,16 @@ export class AgenticSearchService {
           const seq = typeof args.seq === 'number' ? Math.trunc(args.seq) : 0
           const before = Math.min(20, Math.max(0, typeof args.before === 'number' ? args.before : 8))
           const after = Math.min(20, Math.max(0, typeof args.after === 'number' ? args.after : 8))
-          const rows = iridium.getContextWindow({ seq }, before, after, {
+          const rawRows = iridium.getContextWindow({ seq }, before, after, {
             includeRecalled,
             expand: { senderSnapshot: true, media: true, reactions: true, reply: true },
           })
+          // Strict guild isolation: never leak messages from other guilds on hallucinated/injected seq
+          const anchor = rawRows.find((m) => m.seq === seq)
+          if (anchor && anchor.guild_id !== input.guildId) {
+            return { error: 'Access denied: message belongs to a different guild' }
+          }
+          const rows = rawRows.filter((m) => m.guild_id === input.guildId)
           trackMessages(rows)
           return {
             messages: rows.map((m) => compactMsg(m, tzOffset)),
@@ -416,7 +428,11 @@ export class AgenticSearchService {
 
         case 'getReplyChain': {
           const seq = typeof args.seq === 'number' ? Math.trunc(args.seq) : 0
-          const rows = iridium.getReplyChain({ seq }, 12)
+          const rawRows = iridium.getReplyChain({ seq }, 12)
+          const rows = rawRows.filter((m) => m.guild_id === input.guildId)
+          if (rawRows.length > 0 && rows.length === 0) {
+            return { error: 'Access denied: message belongs to a different guild' }
+          }
           trackMessages(rows)
           return {
             chain: rows.map((m) => compactMsg(m, tzOffset)),
@@ -425,16 +441,30 @@ export class AgenticSearchService {
 
         case 'getForwardTree': {
           const seq = typeof args.seq === 'number' ? Math.trunc(args.seq) : 0
-          const tree = iridium.getForwardTree(seq)
-          return {
-            nodes: tree.slice(0, 30).map((n) => ({
-              depth: n.depth,
-              sender: n.sender_name,
-              time: formatDateTime(n.timestamp, tzOffset),
-              text: truncateGraphemes(n.plain_text, 160),
-              childCount: n.children.length,
-            })),
+          const probe = iridium.getContextWindow({ seq }, 0, 0, {
+            includeRecalled: true,
+            includeBot: true,
+          })
+          const anchor = probe.find((m) => m.seq === seq) ?? probe[0]
+          if (!anchor || anchor.guild_id !== input.guildId) {
+            return { error: 'Access denied or message not found in target guild' }
           }
+          const tree = iridium.getForwardTree(seq)
+          const flattened: Array<{ depth: number; sender: string; time: string; text: string }> = []
+          const walk = (nodes: typeof tree) => {
+            for (const n of nodes) {
+              if (flattened.length >= 60) return
+              flattened.push({
+                depth: n.depth,
+                sender: n.sender_name,
+                time: formatDateTime(n.timestamp, tzOffset),
+                text: truncateGraphemes(n.plain_text, 160),
+              })
+              if (n.children && n.children.length > 0) walk(n.children)
+            }
+          }
+          walk(tree)
+          return { nodes: flattened }
         }
 
         case 'getGroupEvents': {
@@ -519,7 +549,7 @@ export class AgenticSearchService {
       finalAnswer = synth.content.trim()
     }
 
-    const answer = finalAnswer || '未在本地记录中找到相关内容。'
+    const answer = stripThinkBlocks(finalAnswer) || '未在本地记录中找到相关内容。'
     const knownSeqs = new Set(seenMessages.keys())
     const citedSeqs = extractCitedSeqs(answer, knownSeqs)
 

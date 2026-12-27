@@ -151,11 +151,30 @@ describe('Phase 4 authenticated read-only Web archive panel', () => {
           has_link: 0,
         },
       ],
-      getContextWindow: () => [{ seq: 5, user_id: 'u1', plain_text: '强制鉴权讨论' }],
+      getContextWindow: () => [
+        {
+          seq: 5,
+          user_id: 'u1',
+          plain_text: '强制鉴权讨论',
+          media: [
+            {
+              id: 1,
+              source_url: 'https://internal.example.com/signed',
+              asset: { sha256: 'aaaaaaaaaaaaaaaa', local_path: '/opt/secret/a.png', mime: 'image/png' },
+            },
+          ],
+        },
+      ],
       getReplyChain: () => [],
       getForwardTree: () => [],
-      readMediaBuffer: async (sha: string) => (sha === 'aaaaaaaaaaaaaaaa' ? fakePng : null),
-      getMediaAsset: (sha: string) => (sha === 'aaaaaaaaaaaaaaaa' ? { mime: 'image/png' } : null),
+      readMediaBuffer: async (sha: string) =>
+        sha === 'aaaaaaaaaaaaaaaa' || sha === 'cccccccccccccccc' ? fakePng : null,
+      getMediaAsset: (sha: string) =>
+        sha === 'aaaaaaaaaaaaaaaa'
+          ? { mime: 'image/png' }
+          : sha === 'cccccccccccccccc'
+            ? { mime: 'image/svg+xml' }
+            : null,
     } as unknown as IridiumServiceApi
 
     const handler = new WebArchiveHandler({
@@ -254,6 +273,29 @@ describe('Phase 4 authenticated read-only Web archive panel', () => {
       (await handler.handle({ method: 'GET', path: '/yttrium/api/media/bbbbbbbbbbbbbbbb', query: {}, headers: authHeaders }))
         .status,
     ).toBe(404)
+
+    // Regression: malformed percent-encoding returns 400 (not 500)
+    expect(
+      (await handler.handle({ method: 'GET', path: '/yttrium/api/reports/%E0%A4%A', query: {}, headers: authHeaders }))
+        .status,
+    ).toBe(400)
+
+    // Regression: image/svg+xml must NOT be served inline in SPA origin
+    const svgRes = await handler.handle({
+      method: 'GET',
+      path: '/yttrium/api/media/cccccccccccccccc',
+      query: {},
+      headers: authHeaders,
+    })
+    expect(svgRes.status).toBe(200)
+    expect(svgRes.headers['Content-Type']).toBe('application/octet-stream')
+    expect(svgRes.headers['Content-Disposition']).toBe('attachment')
+    expect(svgRes.headers['Content-Security-Policy']).toContain("default-src 'none'")
+
+    // Regression: /api/context strips internal local_path and source_url
+    const cJson = JSON.parse(String(cRes.body))
+    expect(cJson.window[0].media[0].source_url).toBeUndefined()
+    expect(cJson.window[0].media[0].asset.local_path).toBeUndefined()
 
     db.close()
   })

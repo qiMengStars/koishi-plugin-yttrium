@@ -310,6 +310,10 @@ describe('Phase 3 search & adaptive presentation', () => {
     expect(highlightEscapedText('<b>koishi</b> 插件', ['koishi'])).toBe(
       '&lt;b&gt;<mark class="hl">koishi</mark>&lt;/b&gt; 插件',
     )
+    // Regression: matching "amp" / "lt" / "quot" / "a" must NOT corrupt HTML entities
+    expect(highlightEscapedText('a & b <c> "q"', ['amp', 'lt', 'quot', 'a'])).toBe(
+      '<mark class="hl">a</mark> &amp; b &lt;c&gt; &quot;q&quot;',
+    )
 
     const vm: SearchCardViewModel = {
       id: 'srch_1',
@@ -381,5 +385,114 @@ describe('Phase 3 search & adaptive presentation', () => {
     expect(ctx.$commander.get('yttrium.search')).toBeDefined()
     expect(ctx.$commander.get('yttrium.ask')).toBeDefined()
     await ctx.stop()
+  })
+
+  it('blocks cross-guild seq access in AgenticSearchService and recursively flattens nested forward trees', async () => {
+    const db = new SqliteDatabase(':memory:')
+    runMigrations(db)
+    const repo = new YttriumRepository(db)
+    const foreignMsg = { ...makeMsg(999, 'u9', 'secret from guild 2002', 1_700_050_000_000), guild_id: '2002' }
+    const ownMsg = makeMsg(55, 'u1', 'forward root in 1001', 1_700_050_000_000)
+    const toolOutputs: string[] = []
+
+    const mockIridium = {
+      searchMessageStats: () => ({ total: 0, earliestTimestamp: null, latestTimestamp: null, byMonth: [], byUser: [] }),
+      queryMessages: () => [],
+      findHotWindows: () => [],
+      getContextWindow: ({ seq }: { seq: number }) => (seq === 999 ? [foreignMsg] : seq === 55 ? [ownMsg] : []),
+      getReplyChain: ({ seq }: { seq: number }) => (seq === 999 ? [foreignMsg] : []),
+      getForwardTree: () => [
+        {
+          id: 1,
+          root_msg_seq: 55,
+          parent_node_id: null,
+          forward_id: 'f1',
+          depth: 0,
+          node_index: 0,
+          sender_id: 'u1',
+          sender_name: 'Alice',
+          reply_to_msg_id: null,
+          segments_json: '[]',
+          plain_text: 'outer',
+          timestamp: 1_700_050_000_000,
+          children: [
+            {
+              id: 2,
+              root_msg_seq: 55,
+              parent_node_id: 1,
+              forward_id: 'f2',
+              depth: 1,
+              node_index: 0,
+              sender_id: 'u2',
+              sender_name: 'Bob',
+              reply_to_msg_id: null,
+              segments_json: '[]',
+              plain_text: 'nested child secret clue',
+              timestamp: 1_700_050_000_000,
+              children: [],
+            },
+          ],
+        },
+      ],
+      queryLinks: () => [],
+      resolveUserByName: () => [],
+      getGroupEvents: () => [],
+    } as unknown as IridiumServiceApi
+
+    let callCount = 0
+    const fetchFn = vi.fn(async (_u: string | URL | Request, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body)) as { messages: Array<{ role: string; content: string }> }
+      for (const m of body.messages) {
+        if (m.role === 'tool' && !toolOutputs.includes(m.content)) toolOutputs.push(m.content)
+      }
+      callCount += 1
+      if (callCount === 1) {
+        return new Response(
+          JSON.stringify({
+            model: 'test',
+            choices: [
+              {
+                message: {
+                  content: '',
+                  tool_calls: [
+                    { id: 't1', type: 'function', function: { name: 'getContext', arguments: '{"seq":999}' } },
+                    { id: 't2', type: 'function', function: { name: 'getReplyChain', arguments: '{"seq":999}' } },
+                    { id: 't3', type: 'function', function: { name: 'getForwardTree', arguments: '{"seq":999}' } },
+                    { id: 't4', type: 'function', function: { name: 'getForwardTree', arguments: '{"seq":55}' } },
+                  ],
+                },
+              },
+            ],
+            usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+          }),
+          { status: 200 },
+        )
+      }
+      return new Response(
+        JSON.stringify({
+          model: 'test',
+          choices: [{ message: { content: '<think>hidden</think>已检查完毕' } }],
+          usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+        }),
+        { status: 200 },
+      )
+    }) as unknown as typeof fetch
+
+    const agent = new AgenticSearchService({
+      iridium: mockIridium,
+      repo,
+      llm: new LlmClient({
+        config: { default: { ...DEFAULT_CONFIG.llm.default, baseUrl: 'https://api.example.com/v1', apiKey: 'k' } },
+        fetchFn,
+      }),
+      config: DEFAULT_CONFIG.search,
+    })
+
+    const res = await agent.search({ guildId: '1001', question: 'test isolation' })
+    expect(res.answer).toBe('已检查完毕')
+    expect(toolOutputs.join('\n')).not.toContain('secret from guild 2002')
+    expect(toolOutputs.join('\n')).toContain('Access denied')
+    expect(toolOutputs.join('\n')).toContain('nested child secret clue')
+    db.close()
   })
 })

@@ -104,18 +104,30 @@ function escapeRegExp(str: string): string {
 }
 
 /**
- * Escapes HTML first, then wraps matched search terms in <mark class="hl"> so
- * highlighting can never introduce XSS or broken tags.
+ * Matches search terms on the UNESCAPED raw text first, then HTML-escapes each
+ * slice separately so HTML entities (&amp;, &lt;, &quot;) are never corrupted.
  */
 export function highlightEscapedText(rawText: string, terms: string[]): string {
-  const escaped = escapeHtml(rawText)
-  const validTerms = [...new Set(terms.map((t) => escapeHtml(t.trim())).filter((t) => t.length >= 1))]
+  const validTerms = [...new Set(terms.map((t) => t.trim()).filter((t) => t.length >= 1))]
     .sort((a, b) => b.length - a.length)
     .slice(0, 8)
-  if (validTerms.length === 0) return escaped
+  if (validTerms.length === 0) return escapeHtml(rawText)
 
   const pattern = new RegExp(`(${validTerms.map(escapeRegExp).join('|')})`, 'gi')
-  return escaped.replace(pattern, '<mark class="hl">$1</mark>')
+  let result = ''
+  let lastIndex = 0
+  for (const match of rawText.matchAll(pattern)) {
+    const start = match.index ?? 0
+    if (start > lastIndex) {
+      result += escapeHtml(rawText.slice(lastIndex, start))
+    }
+    result += `<mark class="hl">${escapeHtml(match[0])}</mark>`
+    lastIndex = start + match[0].length
+  }
+  if (lastIndex < rawText.length) {
+    result += escapeHtml(rawText.slice(lastIndex))
+  }
+  return result
 }
 
 export function chooseSearchDisplayMode(params: {
@@ -265,9 +277,11 @@ function renderSearchContHeaderHtml(vm: SearchCardViewModel, pageNum: number, to
 export function buildSearchMeasureDocumentHtml(
   vm: SearchCardViewModel,
   mediaMap: MediaDataUriMap,
+  viewportWidth = 420,
 ): string {
   const cards = vm.items.map((item) => renderHitCardHtml(item, vm, mediaMap, false)).join('')
-  return `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><style>${EDITORIAL_BASE_CSS}${SEARCH_CARD_CSS}</style></head><body><div class="page-canvas">${renderSearchHeaderHtml(vm)}${renderSearchContHeaderHtml(vm, 2, 2)}${cards}<footer class="page-footer">Yttrium × Iridium</footer></div></body></html>`
+  const widthCss = `.page-canvas{width:${Math.max(320, Math.min(720, Math.trunc(viewportWidth)))}px;}`
+  return `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><style>${EDITORIAL_BASE_CSS}${SEARCH_CARD_CSS}${widthCss}</style></head><body><div class="page-canvas">${renderSearchHeaderHtml(vm)}${renderSearchContHeaderHtml(vm, 2, 2)}${cards}<footer class="page-footer">Yttrium × Iridium</footer></div></body></html>`
 }
 
 export function buildSearchPageHtml(
@@ -276,6 +290,7 @@ export function buildSearchPageHtml(
   cardIndices: number[],
   pageNum: number,
   totalPages: number,
+  viewportWidth = 420,
 ): string {
   const header =
     pageNum === 1 ? renderSearchHeaderHtml(vm) : renderSearchContHeaderHtml(vm, pageNum, totalPages)
@@ -283,7 +298,8 @@ export function buildSearchPageHtml(
     .map((idx) => (vm.items[idx] ? renderHitCardHtml(vm.items[idx], vm, mediaMap, false) : ''))
     .join('')
   const footerTag = totalPages > 1 ? ` · 第 ${pageNum}/${totalPages} 页` : ''
-  return `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><style>${EDITORIAL_BASE_CSS}${SEARCH_CARD_CSS}</style></head><body><div class="page-canvas">${header}${cards}<footer class="page-footer">Yttrium × Iridium · 共命中 ${vm.totalMatched} 条${footerTag}</footer></div></body></html>`
+  const widthCss = `.page-canvas{width:${Math.max(320, Math.min(720, Math.trunc(viewportWidth)))}px;}`
+  return `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><style>${EDITORIAL_BASE_CSS}${SEARCH_CARD_CSS}${widthCss}</style></head><body><div class="page-canvas">${header}${cards}<footer class="page-footer">Yttrium × Iridium · 共命中 ${vm.totalMatched} 条${footerTag}</footer></div></body></html>`
 }
 
 export function buildSearchStandaloneHtml(

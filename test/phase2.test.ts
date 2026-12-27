@@ -310,6 +310,17 @@ describe('Phase 2 modules', () => {
     // Only 1 incremental msg (<5), so catchup should NOT even call LLM
     expect(fetchFn).not.toHaveBeenCalled()
 
+    // Historical catchup query must NOT pollute user_cursors
+    const beforeCursor = repo.getUserCursor('1001', 'u1')?.last_catchup_seq
+    await catchup.generateCatchup({
+      guildId: '1001',
+      userId: 'u1',
+      from: 1_700_000_000_000,
+      to: 1_700_005_000_000,
+      now: 1_700_090_000_000,
+    })
+    expect(repo.getUserCursor('1001', 'u1')?.last_catchup_seq).toBe(beforeCursor)
+
     // Quote follow-up delivery guard
     repo.recordDelivery({
       kind: 'report',
@@ -388,6 +399,18 @@ describe('Phase 2 modules', () => {
     await scheduler.tick(t)
     await scheduler.tick(t + 15_000)
     expect(ran).toEqual(['g1'])
+
+    // Grace window: tick running 4 min late still triggers scheduled guild
+    const ranLate: string[] = []
+    const lateScheduler = new SummaryScheduler({
+      config: { enabled: true, guilds: ['g2'], time: '23:30', staggerMinutes: 0, uploadAlbum: false },
+      tzOffsetMinutes: 480,
+      onRunGuild: async (gid) => {
+        ranLate.push(gid)
+      },
+    })
+    await lateScheduler.tick(t + 4 * 60_000)
+    expect(ranLate).toEqual(['g2'])
   })
 
   it('mounts compiled dist/index.js in a real Koishi Context and disposes cleanly', async () => {

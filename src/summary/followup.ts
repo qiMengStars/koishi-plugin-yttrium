@@ -6,7 +6,12 @@ import type {
   InteractionDeliveryRecord,
   IridiumServiceApi,
 } from '../types'
-import { formatMessageSemantics, sanitizeDisplayName, truncateGraphemes } from '../utils/sanitize'
+import {
+  formatMessageSemantics,
+  sanitizeDisplayName,
+  stripThinkBlocks,
+  truncateGraphemes,
+} from '../utils/sanitize'
 import { formatTimeHm } from './preprocess'
 
 export interface FollowupTriggerCheck {
@@ -121,6 +126,7 @@ export class FollowupService {
         expand: { senderSnapshot: true, reply: true, reactions: true, media: true },
       })
       for (const m of windowMsgs) {
+        if (m.guild_id !== sourceGuildId) continue
         if (!msgMap.has(m.seq)) msgMap.set(m.seq, m)
         if (msgMap.size >= maxMsgs) break
       }
@@ -148,7 +154,7 @@ export class FollowupService {
     })
 
     return {
-      answer: res.content.trim() || '当前上下文中未找到相关记录。',
+      answer: stripThinkBlocks(res.content) || '当前上下文中未找到相关记录。',
       citedSeqs: ordered.map((m) => m.seq),
       sourceGuildId,
     }

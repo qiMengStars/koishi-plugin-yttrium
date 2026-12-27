@@ -6,6 +6,7 @@ import {
   normalizeSearchText,
   sanitizeDisplayName,
   sanitizeHttpUrl,
+  stripThinkBlocks,
   truncateGraphemes,
 } from '../src/utils/sanitize'
 import type { EnrichedMessage } from '../src/types'
@@ -118,6 +119,71 @@ describe('sanitize utilities', () => {
     })
     expect(formatMessageSemantics(cardMsg)).toBe('[分享: 开源项目推荐]')
 
+    // Regression: OneBot image/video segments carry file_name (e.g. ABC123.jpg) and must NOT be hijacked as [文件]
+    const imgWithFileName = makeMsg({
+      plain_text: '',
+      segments: [{ type: 'image', media_ref_id: 11 }],
+      media: [
+        {
+          id: 11,
+          msg_seq: 1,
+          forward_node_id: null,
+          sha256: 'imgsha',
+          idx: 0,
+          link_status: 'linked',
+          source_url: null,
+          file_name: 'ABC123.jpg',
+          size_bytes: 100,
+          sub_type: null,
+          summary_hint: null,
+          asset: {
+            sha256: 'imgsha',
+            category: 'chat',
+            kind: 'image',
+            mime: 'image/webp',
+            local_path: 'im/gs/imgsha.webp',
+            file_status: 'stored',
+            size_bytes: 100,
+            width: 800,
+            height: 600,
+            duration_ms: null,
+            vision_summary: '报错截图显示 503',
+            vision_status: 'done',
+            transcript_text: null,
+            asr_status: 'none',
+            ocr_text: null,
+            ocr_status: 'none',
+            created_at: 1000,
+            last_used_at: 1000,
+          },
+        },
+      ],
+    })
+    expect(formatMessageSemantics(imgWithFileName)).toBe('[图片: 报错截图显示 503]')
+
+    const videoWithFileName = makeMsg({
+      plain_text: '',
+      segments: [{ type: 'video', media_ref_id: 12 }],
+      media: [
+        {
+          id: 12,
+          msg_seq: 1,
+          forward_node_id: null,
+          sha256: 'vidsha',
+          idx: 0,
+          link_status: 'metadata_only',
+          source_url: null,
+          file_name: 'demo.mp4',
+          size_bytes: 1000,
+          sub_type: null,
+          summary_hint: null,
+          asset: null,
+        },
+      ],
+    })
+    expect(formatMessageSemantics(videoWithFileName)).toBe('[视频: demo.mp4]')
+
+    expect(stripThinkBlocks('<think>secret</think>最终结论')).toBe('最终结论')
     expect(estimateTokens('中文测试 hello world')).toBeGreaterThan(5)
   })
 })

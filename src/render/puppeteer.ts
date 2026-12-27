@@ -120,7 +120,7 @@ export class PuppeteerReportRenderer {
         })
 
         // Step 1: Measure real DOM heights offline to split strictly between whole cards
-        const measureHtml = buildMeasureDocumentHtml(vm, mediaMap)
+        const measureHtml = buildMeasureDocumentHtml(vm, mediaMap, this.config.viewportWidth)
         await page.setContent(measureHtml, {
           waitUntil: 'load',
           timeout: this.config.renderTimeoutMs,
@@ -150,7 +150,7 @@ export class PuppeteerReportRenderer {
         // Step 2: Render each paginated slice into both PNG (QQ/album) and WebP (local cache)
         const results: RenderedPage[] = []
         for (let i = 0; i < pageGroups.length; i += 1) {
-          const html = buildPageHtml(vm, mediaMap, pageGroups[i], i + 1, pageGroups.length)
+          const html = buildPageHtml(vm, mediaMap, pageGroups[i], i + 1, pageGroups.length, this.config.viewportWidth)
           await page.setContent(html, {
             waitUntil: 'load',
             timeout: this.config.renderTimeoutMs,
@@ -215,7 +215,7 @@ export class PuppeteerReportRenderer {
           deviceScaleFactor: this.config.deviceScaleFactor,
         })
 
-        const measureHtml = buildSearchMeasureDocumentHtml(vm, mediaMap)
+        const measureHtml = buildSearchMeasureDocumentHtml(vm, mediaMap, this.config.viewportWidth)
         await page.setContent(measureHtml, {
           waitUntil: 'load',
           timeout: this.config.renderTimeoutMs,
@@ -244,7 +244,7 @@ export class PuppeteerReportRenderer {
 
         const results: RenderedPage[] = []
         for (let i = 0; i < pageGroups.length; i += 1) {
-          const html = buildSearchPageHtml(vm, mediaMap, pageGroups[i], i + 1, pageGroups.length)
+          const html = buildSearchPageHtml(vm, mediaMap, pageGroups[i], i + 1, pageGroups.length, this.config.viewportWidth)
           await page.setContent(html, {
             waitUntil: 'load',
             timeout: this.config.renderTimeoutMs,

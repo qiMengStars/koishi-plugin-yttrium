@@ -93,10 +93,10 @@ export function stripThinkingAndFences(raw: string): string {
     return innerFence[1].trim()
   }
 
-  // Fallback: slice from first '{' to last '}' if surrounded by chatter
+  // Fallback: slice from first '{' to last '}' if surrounded by chatter (including trailing chatter when firstBrace === 0)
   const firstBrace = text.indexOf('{')
   const lastBrace = text.lastIndexOf('}')
-  if (firstBrace > 0 && lastBrace > firstBrace) {
+  if (firstBrace >= 0 && lastBrace > firstBrace && (firstBrace > 0 || lastBrace < text.length - 1)) {
     text = text.slice(firstBrace, lastBrace + 1).trim()
   }
   return text

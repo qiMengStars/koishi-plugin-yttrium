@@ -1,7 +1,12 @@
 import type { YttriumRepository } from '../db/repository'
 import type { LlmClient } from '../llm/client'
 import type { EnrichedMessage, IridiumServiceApi } from '../types'
-import { formatMessageSemantics, sanitizeDisplayName, truncateGraphemes } from '../utils/sanitize'
+import {
+  formatMessageSemantics,
+  sanitizeDisplayName,
+  stripThinkBlocks,
+  truncateGraphemes,
+} from '../utils/sanitize'
 import { formatTimeHm, totalReactionCount } from './preprocess'
 
 export interface CatchupInput {
@@ -132,17 +137,29 @@ export class CatchupService {
       }
     }
 
+    const isHistoricalWindow = input.to !== undefined && input.to < now - 60_000
+    const incrementalFilter = {
+      guildIds: [input.guildId],
+      from: incrementalFrom,
+      to,
+    }
+    const incrementalStats =
+      incrementalFrom <= to ? iridium.searchMessageStats?.(incrementalFilter) : undefined
+    const totalIncremental = incrementalStats?.total ?? 0
     const incrementalMsgs =
       incrementalFrom <= to
-        ? iridium.queryMessages({
-            guildIds: [input.guildId],
-            from: incrementalFrom,
-            to,
-            order: 'asc',
-            limit: 150,
-            expand,
-          })
+        ? iridium
+            .queryMessages({
+              ...incrementalFilter,
+              // Keep the NEWEST 150 messages when catching up a large backlog
+              order: 'desc',
+              limit: 150,
+              expand,
+            })
+            .reverse()
         : []
+    const actualTotalIncremental = Math.max(totalIncremental, incrementalMsgs.length)
+    const truncated = actualTotalIncremental > incrementalMsgs.length
 
     let tailBullets = ''
     if (incrementalMsgs.length >= 5) {
@@ -161,24 +178,26 @@ export class CatchupService {
         ],
         signal: input.signal,
       })
-      tailBullets = res.content.trim()
+      tailBullets = stripThinkBlocks(res.content)
     } else if (incrementalMsgs.length > 0) {
       tailBullets = incrementalMsgs.map((m) => formatShortRef(m, tzOffset)).join('\n')
     }
 
-    // Advance user cursor monotonically
-    const latestInWindow = iridium.queryMessages({
-      guildIds: [input.guildId],
-      from,
-      to,
-      order: 'desc',
-      limit: 1,
-    })[0]
-    if (latestInWindow) {
-      repo.upsertUserCursor(input.guildId, input.userId, latestInWindow.seq, Math.max(now, to))
-    } else {
-      const existingSeq = repo.getUserCursor(input.guildId, input.userId)?.last_catchup_seq ?? 0
-      repo.upsertUserCursor(input.guildId, input.userId, existingSeq, Math.max(now, to))
+    // Only advance user cursor when catching up to "now" (never pollute cursor on historical queries)
+    if (!isHistoricalWindow) {
+      const latestInWindow = iridium.queryMessages({
+        guildIds: [input.guildId],
+        from,
+        to,
+        order: 'desc',
+        limit: 1,
+      })[0]
+      if (latestInWindow) {
+        repo.upsertUserCursor(input.guildId, input.userId, latestInWindow.seq, Math.max(now, to))
+      } else {
+        const existingSeq = repo.getUserCursor(input.guildId, input.userId)?.last_catchup_seq ?? 0
+        repo.upsertUserCursor(input.guildId, input.userId, existingSeq, Math.max(now, to))
+      }
     }
 
     const sections: string[] = []
@@ -207,7 +226,10 @@ export class CatchupService {
       sections.push(`【已有日报要点】\n${reusedBullets.join('\n')}`)
     }
     if (tailBullets) {
-      sections.push(`【后续新动态（${incrementalMsgs.length} 条）】\n${tailBullets}`)
+      const header = truncated
+        ? `【后续新动态（共 ${actualTotalIncremental} 条，展示最新 ${incrementalMsgs.length} 条）】`
+        : `【后续新动态（${incrementalMsgs.length} 条）】`
+      sections.push(`${header}\n${tailBullets}`)
     } else if (reusedBullets.length === 0) {
       sections.push('【群内新动态】你离开期间暂无新讨论。')
     }

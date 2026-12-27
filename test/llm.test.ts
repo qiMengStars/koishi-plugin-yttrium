@@ -7,6 +7,7 @@ describe('LlmClient', () => {
     const raw = `<think>reasoning here</think>\n\`\`\`json\n{"ok":true}\n\`\`\``
     expect(stripThinkingAndFences(raw)).toBe('{"ok":true}')
     expect(stripThinkingAndFences('结果如下：{"a":1} 完毕')).toBe('{"a":1}')
+    expect(stripThinkingAndFences('{"ok":true} 附带说明')).toBe('{"ok":true}')
   })
 
   it('auto-downgrades response_format on 400 and caches the downgrade per endpoint+model', async () => {

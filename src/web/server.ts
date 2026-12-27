@@ -226,6 +226,34 @@ function buildArchiveSpaHtml(prefix: string): string {
 </html>`
 }
 
+const SAFE_INLINE_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp'])
+
+function safeDecodeParam(raw: string): string | null {
+  try {
+    return decodeURIComponent(raw)
+  } catch {
+    return null
+  }
+}
+
+function sanitizeContextMessage(msg: Record<string, unknown>): Record<string, unknown> {
+  const copy = { ...msg }
+  if (Array.isArray(copy.media)) {
+    copy.media = copy.media.map((item) => {
+      if (!item || typeof item !== 'object') return item
+      const m = { ...(item as Record<string, unknown>) }
+      delete m.source_url
+      if (m.asset && typeof m.asset === 'object') {
+        const a = { ...(m.asset as Record<string, unknown>) }
+        delete a.local_path
+        m.asset = a
+      }
+      return m
+    })
+  }
+  return copy
+}
+
 export interface WebArchiveHandlerDeps {
   iridium: IridiumServiceApi
   repo: YttriumRepository
@@ -307,7 +335,8 @@ export class WebArchiveHandler {
 
     const reportHtmlMatch = /^reports\/([^/]+)\/html$/.exec(subPath)
     if (reportHtmlMatch) {
-      const id = decodeURIComponent(reportHtmlMatch[1])
+      const id = safeDecodeParam(reportHtmlMatch[1])
+      if (id === null) return jsonRes(400, { error: 'Malformed report id' })
       const vm = repo.getReportViewModel(id)
       if (!vm) return jsonRes(404, { error: 'Report not found' })
       const mediaMap = await collectReportMediaDataUris(vm, iridium)
@@ -325,7 +354,8 @@ export class WebArchiveHandler {
 
     const reportMatch = /^reports\/([^/]+)$/.exec(subPath)
     if (reportMatch) {
-      const id = decodeURIComponent(reportMatch[1])
+      const id = safeDecodeParam(reportMatch[1])
+      if (id === null) return jsonRes(400, { error: 'Malformed report id' })
       const vm = repo.getReportViewModel(id)
       if (!vm) return jsonRes(404, { error: 'Report not found' })
       return jsonRes(200, { report: vm })
@@ -383,10 +413,14 @@ export class WebArchiveHandler {
       const before = parseIntParam(req.query.before, 10, 0, 50)
       const after = parseIntParam(req.query.after, 10, 0, 50)
       return jsonRes(200, {
-        window: iridium.getContextWindow({ seq }, before, after, {
-          expand: { senderSnapshot: true, reply: true, reactions: true, media: true },
-        }),
-        replyChain: iridium.getReplyChain({ seq }, 12),
+        window: iridium
+          .getContextWindow({ seq }, before, after, {
+            expand: { senderSnapshot: true, reply: true, reactions: true, media: true },
+          })
+          .map((m) => sanitizeContextMessage(m as unknown as Record<string, unknown>)),
+        replyChain: iridium
+          .getReplyChain({ seq }, 12)
+          .map((m) => sanitizeContextMessage(m as unknown as Record<string, unknown>)),
         forwardTree: iridium.getForwardTree(seq),
       })
     }
@@ -397,12 +431,16 @@ export class WebArchiveHandler {
       const buf = await iridium.readMediaBuffer(sha256)
       if (!buf) return jsonRes(404, { error: 'Media not found' })
       const asset = iridium.getMediaAsset(sha256)
-      const mime = asset?.mime && asset.mime.startsWith('image/') ? asset.mime : 'application/octet-stream'
+      const rawMime = (asset?.mime ?? '').split(';')[0].trim().toLowerCase()
+      // Only allow safe raster images inline; block SVG/HTML to prevent same-origin stored XSS
+      const isSafeRaster = SAFE_INLINE_IMAGE_MIMES.has(rawMime)
       return {
         status: 200,
         headers: {
-          'Content-Type': mime,
+          'Content-Type': isSafeRaster ? rawMime : 'application/octet-stream',
           'X-Content-Type-Options': 'nosniff',
+          'Content-Security-Policy': "default-src 'none'; sandbox",
+          ...(isSafeRaster ? {} : { 'Content-Disposition': 'attachment' }),
           'Cache-Control': 'private, max-age=3600',
         },
         body: buf,

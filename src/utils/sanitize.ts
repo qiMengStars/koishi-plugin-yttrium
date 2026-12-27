@@ -117,28 +117,38 @@ export function estimateTokens(text: string): number {
   return Math.ceil(cjk * 0.9 + other * 0.3)
 }
 
-function summarizeMediaItem(item: HydratedMediaItem | undefined, fallbackHint?: string): string {
+export function stripThinkBlocks(raw: string): string {
+  return raw.replace(/<think>[\s\S]*?<\/think>/gi, '').replace(/<think>[\s\S]*$/i, '').trim()
+}
+
+function summarizeMediaItem(
+  item: HydratedMediaItem | undefined,
+  options?: { segmentType?: 'image' | 'mface' | 'record' | 'video' | 'file'; fallbackHint?: string },
+): string {
   const vision = item?.asset?.vision_summary ? stripInvisibleAndControl(item.asset.vision_summary) : ''
   const transcript = item?.asset?.transcript_text ? stripInvisibleAndControl(item.asset.transcript_text) : ''
   const ocr = item?.asset?.ocr_text ? stripInvisibleAndControl(item.asset.ocr_text) : ''
   const fileName = item?.file_name ? stripInvisibleAndControl(item.file_name) : ''
   const hint = item?.summary_hint
     ? stripInvisibleAndControl(item.summary_hint)
-    : fallbackHint
-      ? stripInvisibleAndControl(fallbackHint)
+    : options?.fallbackHint
+      ? stripInvisibleAndControl(options.fallbackHint)
       : ''
+  const segType = options?.segmentType
+  const kind = item?.asset?.kind
 
-  if (item?.asset?.kind === 'audio' || transcript) {
+  if (segType === 'record' || kind === 'audio' || transcript) {
     return transcript ? `[语音: ${transcript}]` : '[语音]'
   }
-  if (item?.asset?.kind === 'file' || fileName) {
+  // Only treat as [文件] when explicitly a file segment or file asset — OneBot images/videos also carry file_name
+  if (segType === 'file' || kind === 'file') {
     return fileName ? `[文件: ${fileName}]` : '[文件]'
   }
-  if (item?.asset?.kind === 'video') {
+  if (segType === 'video' || kind === 'video') {
     return fileName ? `[视频: ${fileName}]` : '[视频]'
   }
   if (vision) {
-    const label = item?.asset?.kind === 'sticker' || item?.asset?.kind === 'animated' ? '表情' : '图片'
+    const label = segType === 'mface' || kind === 'sticker' || kind === 'animated' ? '表情' : '图片'
     return `[${label}: ${vision}]`
   }
   if (ocr) {
@@ -147,7 +157,7 @@ function summarizeMediaItem(item: HydratedMediaItem | undefined, fallbackHint?: 
   if (hint) {
     return `[图片: ${hint}]`
   }
-  return item?.asset?.kind === 'sticker' || item?.asset?.kind === 'animated' ? '[表情]' : '[图片]'
+  return segType === 'mface' || kind === 'sticker' || kind === 'animated' ? '[表情]' : '[图片]'
 }
 
 /**
@@ -181,12 +191,12 @@ export function formatMessageSemantics(msg: EnrichedMessage): string {
           break
         case 'image': {
           const item = seg.media_ref_id !== undefined ? mediaById.get(seg.media_ref_id) : undefined
-          parts.push(summarizeMediaItem(item, seg.summary))
+          parts.push(summarizeMediaItem(item, { segmentType: 'image', fallbackHint: seg.summary }))
           break
         }
         case 'mface': {
           const item = seg.media_ref_id !== undefined ? mediaById.get(seg.media_ref_id) : undefined
-          parts.push(summarizeMediaItem(item, seg.summary ?? '商城表情'))
+          parts.push(summarizeMediaItem(item, { segmentType: 'mface', fallbackHint: seg.summary ?? '商城表情' }))
           break
         }
         case 'face':
@@ -194,12 +204,12 @@ export function formatMessageSemantics(msg: EnrichedMessage): string {
           break
         case 'record': {
           const item = seg.media_ref_id !== undefined ? mediaById.get(seg.media_ref_id) : undefined
-          parts.push(summarizeMediaItem(item))
+          parts.push(summarizeMediaItem(item, { segmentType: 'record' }))
           break
         }
         case 'video': {
           const item = seg.media_ref_id !== undefined ? mediaById.get(seg.media_ref_id) : undefined
-          parts.push(item ? summarizeMediaItem(item) : '[视频]')
+          parts.push(summarizeMediaItem(item, { segmentType: 'video' }))
           break
         }
         case 'file': {
