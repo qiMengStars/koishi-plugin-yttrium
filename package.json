@@ -1,0 +1,46 @@
+{
+  "name": "koishi-plugin-yttrium",
+  "version": "0.1.0",
+  "description": "Group chat insights, topic-cohesive summaries, and hybrid history search plugin powered by ctx.iridium",
+  "main": "./dist/index.js",
+  "module": "./dist/index.mjs",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.mjs",
+      "require": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "koishi": {
+    "description": "基于 ctx.iridium 的 QQ 群聊洞察、周期总结与历史检索插件"
+  },
+  "scripts": {
+    "build": "tsup",
+    "dev": "tsup --watch",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "peerDependencies": {
+    "koishi": "^4.18.0",
+    "koishi-plugin-iridium": "^0.1.0"
+  },
+  "dependencies": {
+    "better-sqlite3": "^11.0.0"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^7.6.11",
+    "@types/node": "^20.19.0",
+    "koishi": "^4.18.11",
+    "koishi-plugin-iridium": "file:../koishi-plugin-iridium",
+    "tsup": "^8.3.0",
+    "typescript": "^5.7.0",
+    "vitest": "^3.2.7"
+  },
+  "license": "GPL-3.0-only"
+}

@@ -1,0 +1,114 @@
+import { describe, expect, it, vi } from 'vitest'
+import { LlmClient, stripThinkingAndFences } from '../src/llm/client'
+import { DEFAULT_CONFIG } from '../src/types'
+
+describe('LlmClient', () => {
+  it('strips thinking blocks, markdown fences, and surrounding chatter', () => {
+    const raw = `<think>reasoning here</think>\n\`\`\`json\n{"ok":true}\n\`\`\``
+    expect(stripThinkingAndFences(raw)).toBe('{"ok":true}')
+    expect(stripThinkingAndFences('结果如下：{"a":1} 完毕')).toBe('{"a":1}')
+  })
+
+  it('auto-downgrades response_format on 400 and caches the downgrade per endpoint+model', async () => {
+    const bodies: Array<Record<string, unknown>> = []
+    const fetchFn = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>
+      bodies.push(body)
+      if (body.response_format) {
+        return new Response(JSON.stringify({ error: { message: 'response_format is unsupported' } }), {
+          status: 400,
+        })
+      }
+      return new Response(
+        JSON.stringify({
+          model: 'test-model',
+          choices: [{ message: { content: '{"v":1}' } }],
+          usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+        }),
+        { status: 200 },
+      )
+    }) as unknown as typeof fetch
+
+    const client = new LlmClient({
+      config: {
+        default: {
+          ...DEFAULT_CONFIG.llm.default,
+          baseUrl: 'https://api.example.com/v1',
+          apiKey: 'sk-test',
+          model: 'test-model',
+          jsonMode: 'auto',
+        },
+      },
+      fetchFn,
+    })
+
+    const r1 = await client.chatJson({
+      systemPrompt: 'sys',
+      userPrompt: 'usr',
+      validate: (raw) => raw as { v: number },
+    })
+    expect(r1.data).toEqual({ v: 1 })
+    expect(bodies).toHaveLength(2)
+    expect(bodies[0].response_format).toEqual({ type: 'json_object' })
+    expect(bodies[1].response_format).toBeUndefined()
+
+    // Second call skips response_format immediately thanks to cached downgrade
+    await client.chatJson({
+      systemPrompt: 'sys',
+      userPrompt: 'usr2',
+      validate: (raw) => raw as { v: number },
+    })
+    expect(bodies).toHaveLength(3)
+    expect(bodies[2].response_format).toBeUndefined()
+  })
+
+  it('performs one targeted repair retry on invalid JSON and supports slot overrides', async () => {
+    let calls = 0
+    const seenModels: string[] = []
+    const fetchFn = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body)) as { model: string }
+      seenModels.push(body.model)
+      calls += 1
+      const content = calls === 1 ? '{"topics":"not-an-array"}' : '{"topics":[]}'
+      return new Response(
+        JSON.stringify({
+          model: body.model,
+          choices: [{ message: { content } }],
+          usage: { prompt_tokens: 20, completion_tokens: 10, total_tokens: 30 },
+        }),
+        { status: 200 },
+      )
+    }) as unknown as typeof fetch
+
+    const client = new LlmClient({
+      config: {
+        default: {
+          ...DEFAULT_CONFIG.llm.default,
+          baseUrl: 'https://api.example.com/v1',
+          apiKey: 'sk-test',
+          model: 'main-model',
+        },
+        summary: {
+          model: 'cheap-summary-model',
+        },
+      },
+      fetchFn,
+    })
+
+    const res = await client.chatJson({
+      role: 'summary',
+      systemPrompt: 'static sys',
+      userPrompt: 'data',
+      validate: (raw) => {
+        const obj = raw as { topics?: unknown }
+        if (!Array.isArray(obj.topics)) throw new Error('topics must be array')
+        return obj as { topics: unknown[] }
+      },
+    })
+
+    expect(res.repaired).toBe(true)
+    expect(res.data).toEqual({ topics: [] })
+    expect(res.usage.totalTokens).toBe(60)
+    expect(seenModels).toEqual(['cheap-summary-model', 'cheap-summary-model'])
+  })
+})

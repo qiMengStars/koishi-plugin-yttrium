@@ -1,0 +1,12 @@
+node_modules/
+dist/
+coverage/
+*.db
+*.db-wal
+*.db-shm
+*.log
+*.tgz
+*.tar.gz
+.env*
+DESIGN.md
+SERVER_ENV.md

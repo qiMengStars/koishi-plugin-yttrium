@@ -1,0 +1,312 @@
+import type { Context } from 'koishi'
+import type {
+  EnrichedMessage,
+  ForwardTreeNode,
+  HydratedMediaItem,
+  IridiumServiceApi,
+} from 'koishi-plugin-iridium'
+
+export type { EnrichedMessage, ForwardTreeNode, HydratedMediaItem, IridiumServiceApi }
+
+export type JsonMode = 'auto' | 'json_object' | 'prompt'
+export type ReportType = 'daily' | 'weekly' | 'monthly' | 'manual' | 'catchup'
+export type DeliveryKind = 'report' | 'search'
+
+export interface LlmSlotConfig {
+  baseUrl?: string
+  apiKey?: string
+  model?: string
+  maxInputTokens?: number
+  jsonMode?: JsonMode
+  temperature?: number
+  timeoutMs?: number
+  extraBody?: Record<string, unknown>
+}
+
+export interface LlmConfig {
+  default: Required<Pick<LlmSlotConfig, 'baseUrl' | 'apiKey' | 'model' | 'maxInputTokens' | 'jsonMode' | 'temperature' | 'timeoutMs'>> & {
+    extraBody?: Record<string, unknown>
+  }
+  summary?: LlmSlotConfig
+  search?: LlmSlotConfig
+}
+
+export interface SummaryConfig {
+  minMessagesForSummary: number
+  maxOnDemandVisionPerReport: number
+  visionTimeoutMs: number
+  visionTotalBudgetMs: number
+  silenceGapMinutes: number
+  chunkOverlapMessages: number
+  tzOffsetMinutes: number
+  tonePrompt: string
+}
+
+export interface RenderConfig {
+  viewportWidth: number
+  deviceScaleFactor: number
+  maxPageHeight: number
+  webpQuality: number
+  renderTimeoutMs: number
+}
+
+export interface StorageConfig {
+  dbPath: string
+  artifactsDir: string
+  maxStorageMB: number
+  cacheRetentionDays: number
+}
+
+export interface GuildRouteConfig {
+  targetGuildIds: string[]
+  albumName?: string
+  albumId?: string
+}
+
+export interface YttriumConfig {
+  llm: LlmConfig
+  summary: SummaryConfig
+  render: RenderConfig
+  storage: StorageConfig
+  guildAliases: Record<string, string>
+  routes: Record<string, GuildRouteConfig>
+}
+
+export const DEFAULT_CONFIG: YttriumConfig = {
+  llm: {
+    default: {
+      baseUrl: '',
+      apiKey: '',
+      model: 'cn:deepseek-v4.1-flash',
+      maxInputTokens: 32_000,
+      jsonMode: 'auto',
+      temperature: 0.3,
+      timeoutMs: 90_000,
+    },
+  },
+  summary: {
+    minMessagesForSummary: 15,
+    maxOnDemandVisionPerReport: 6,
+    visionTimeoutMs: 12_000,
+    visionTotalBudgetMs: 30_000,
+    silenceGapMinutes: 20,
+    chunkOverlapMessages: 6,
+    tzOffsetMinutes: 480,
+    tonePrompt: '文风平衡、克制且易读，也可贴合群聊本身氛围，旨在让不常看群的人高效了解群聊。',
+  },
+  render: {
+    viewportWidth: 420,
+    deviceScaleFactor: 2,
+    maxPageHeight: 3800,
+    webpQuality: 88,
+    renderTimeoutMs: 30_000,
+  },
+  storage: {
+    dbPath: 'data/yttrium.db',
+    artifactsDir: 'data/yttrium-artifacts',
+    maxStorageMB: 256,
+    cacheRetentionDays: 30,
+  },
+  guildAliases: {},
+  routes: {},
+}
+
+export interface ReportQuoteLine {
+  msgSeq: number
+  userId: string
+  senderName: string
+  avatarSha256: string | null
+  timestamp: number
+  text: string
+  reactionCount: number
+}
+
+export interface ReportQuoteGroup {
+  lines: ReportQuoteLine[]
+  excerpt?: string
+}
+
+export interface ReportLinkItem {
+  id?: number
+  msgSeq: number
+  url: string
+  domain: string
+  title: string | null
+  desc: string | null
+  senderName: string
+  timestamp: number
+}
+
+export interface ReportMediaItem {
+  sha256: string
+  kind: string
+  mime: string | null
+  visionSummary: string | null
+  msgSeq: number
+}
+
+export interface ReportTopicModel {
+  index: number
+  title: string
+  summary: string
+  heatScore: number
+  participantCount: number
+  messageCount: number
+  startTs: number
+  endTs: number
+  tags: string[]
+  anchors: number[]
+  quotes: ReportQuoteGroup[]
+  links: ReportLinkItem[]
+  media: ReportMediaItem[]
+}
+
+export interface ReportMiscItem {
+  kind: 'quote' | 'link' | 'note'
+  text: string
+  url?: string
+  senderName?: string
+  msgSeq?: number
+  timestamp?: number
+}
+
+export interface ReportStatsSummary {
+  totalMessages: number
+  activeUsers: number
+  topicCount: number
+  mediaCount: number
+  linkCount: number
+  forwardCount: number
+  fileCount: number
+  hourlyDistribution: number[]
+  topSpeakers: Array<{ userId: string; name: string; count: number }>
+  eventCounts: Record<string, number>
+}
+
+export interface ReportViewModel {
+  id: string
+  guildId: string
+  guildName: string
+  guildAvatarSha256: string | null
+  reportType: ReportType
+  periodFrom: number
+  periodTo: number
+  dateLabel: string
+  title: string
+  overview: string
+  stats: ReportStatsSummary
+  topics: ReportTopicModel[]
+  misc: ReportMiscItem[]
+  model: string
+  tzOffsetMinutes: number
+  createdAt: number
+  createdBy: string | null
+}
+
+export interface TokenUsage {
+  promptTokens: number
+  completionTokens: number
+  totalTokens: number
+  cachedTokens?: number
+}
+
+export interface ReportRecord {
+  id: string
+  guild_id: string
+  report_type: ReportType
+  period_from: number
+  period_to: number
+  title: string
+  overview: string
+  stats_json: string
+  payload_json: string
+  html_path: string | null
+  image_paths_json: string | null
+  model: string
+  token_usage_json: string | null
+  created_at: number
+  created_by: string | null
+}
+
+export interface ReportTopicRecord {
+  id: number
+  report_id: string
+  guild_id: string
+  topic_index: number
+  title: string
+  summary: string
+  heat_score: number
+  participant_count: number
+  message_count: number
+  start_ts: number
+  end_ts: number
+  tags_json: string
+  anchors_json: string
+  quotes_json: string
+  links_json: string
+  media_sha256s_json: string
+}
+
+export interface TopicSearchHit extends ReportTopicRecord {
+  tags: string[]
+  anchors: number[]
+}
+
+export interface InteractionDeliveryRecord {
+  id: number
+  kind: DeliveryKind
+  ref_id: string
+  source_guild_id: string
+  target_guild_id: string | null
+  target_channel_id: string
+  sent_msg_ids_json: string
+  context_json: string
+  album_id: string | null
+  album_uploaded: number
+  created_at: number
+}
+
+export interface UserCursorRecord {
+  guild_id: string
+  user_id: string
+  last_catchup_seq: number
+  last_catchup_at: number
+}
+
+export interface MediaDataUriMap {
+  [sha256: string]: string
+}
+
+export interface RenderedPage {
+  index: number
+  total: number
+  width: number
+  height: number
+  png: Buffer
+  webp: Buffer
+}
+
+export interface PuppeteerPageLike {
+  setViewport(viewport: { width: number; height: number; deviceScaleFactor?: number }): Promise<void>
+  setContent(html: string, options?: { waitUntil?: string; timeout?: number }): Promise<void>
+  evaluate<T, A extends unknown[] = []>(fn: (...args: A) => T | Promise<T>, ...args: A): Promise<T>
+  screenshot(options?: {
+    type?: 'png' | 'webp' | 'jpeg'
+    quality?: number
+    fullPage?: boolean
+    clip?: { x: number; y: number; width: number; height: number }
+  }): Promise<Buffer | Uint8Array>
+  close(): Promise<void>
+}
+
+export interface PuppeteerServiceLike {
+  page(): Promise<PuppeteerPageLike>
+}
+
+declare module 'koishi' {
+  interface Context {
+    puppeteer?: PuppeteerServiceLike
+  }
+}
+
+export type _KoishiContextRef = Context
