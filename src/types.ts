@@ -63,11 +63,35 @@ export interface GuildRouteConfig {
   albumId?: string
 }
 
+export interface ScheduleConfig {
+  enabled: boolean
+  guilds: string[]
+  time: string
+  staggerMinutes: number
+  uploadAlbum: boolean
+  minMessagesOverride?: number
+}
+
+export interface FollowupConfig {
+  enabled: boolean
+  requireAtInGroup: boolean
+  maxContextMessages: number
+}
+
+export interface CommandsConfig {
+  authority: number
+  enableChineseAliases: boolean
+  enableShortAliases: boolean
+}
+
 export interface YttriumConfig {
   llm: LlmConfig
   summary: SummaryConfig
   render: RenderConfig
   storage: StorageConfig
+  schedule: ScheduleConfig
+  followup: FollowupConfig
+  commands: CommandsConfig
   guildAliases: Record<string, string>
   routes: Record<string, GuildRouteConfig>
 }
@@ -106,6 +130,23 @@ export const DEFAULT_CONFIG: YttriumConfig = {
     artifactsDir: 'data/yttrium-artifacts',
     maxStorageMB: 256,
     cacheRetentionDays: 30,
+  },
+  schedule: {
+    enabled: false,
+    guilds: [],
+    time: '23:30',
+    staggerMinutes: 3,
+    uploadAlbum: false,
+  },
+  followup: {
+    enabled: true,
+    requireAtInGroup: true,
+    maxContextMessages: 40,
+  },
+  commands: {
+    authority: 4,
+    enableChineseAliases: true,
+    enableShortAliases: true,
   },
   guildAliases: {},
   routes: {},
@@ -301,6 +342,10 @@ export interface PuppeteerPageLike {
 
 export interface PuppeteerServiceLike {
   page(): Promise<PuppeteerPageLike>
+}
+
+export interface OneBotInternalLike {
+  _request?(action: string, params?: Record<string, unknown>): Promise<unknown>
 }
 
 declare module 'koishi' {
