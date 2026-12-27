@@ -92,6 +92,13 @@ export interface SearchConfig {
   defaultCardMaxItems: number
 }
 
+export interface WebPanelConfig {
+  enabled: boolean
+  pathPrefix: string
+  token: string
+  allowQueryToken: boolean
+}
+
 export interface YttriumConfig {
   llm: LlmConfig
   summary: SummaryConfig
@@ -101,6 +108,7 @@ export interface YttriumConfig {
   followup: FollowupConfig
   commands: CommandsConfig
   search: SearchConfig
+  web: WebPanelConfig
   guildAliases: Record<string, string>
   routes: Record<string, GuildRouteConfig>
 }
@@ -162,6 +170,12 @@ export const DEFAULT_CONFIG: YttriumConfig = {
     maxToolResultItems: 35,
     defaultSearchLimit: 30,
     defaultCardMaxItems: 12,
+  },
+  web: {
+    enabled: false,
+    pathPrefix: '/yttrium',
+    token: '',
+    allowQueryToken: false,
   },
   guildAliases: {},
   routes: {},
@@ -391,9 +405,26 @@ export interface OneBotInternalLike {
   _request?(action: string, params?: Record<string, unknown>): Promise<unknown>
 }
 
+export interface KoaContextLike {
+  method: string
+  path: string
+  url?: string
+  query?: Record<string, string | string[] | undefined>
+  headers: Record<string, string | string[] | undefined>
+  status: number
+  type?: string
+  body: unknown
+  set?(field: string, value: string): void
+}
+
+export interface KoishiServerLike {
+  get?(path: string | RegExp, callback: (koaCtx: KoaContextLike) => unknown): (() => void) | boolean | void
+}
+
 declare module 'koishi' {
   interface Context {
     puppeteer?: PuppeteerServiceLike
+    server?: KoishiServerLike
   }
 }
 

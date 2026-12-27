@@ -24,6 +24,7 @@ import { buildMergedForwardFragment } from './delivery/forward'
 import { ArtifactStore } from './storage/artifacts'
 import { ReportDispatcher, type DeliveryTarget } from './delivery/dispatcher'
 import { SummaryScheduler } from './scheduler/cron'
+import { mountWebArchivePanel } from './web/server'
 import { formatGuildResolveError, resolveGuildTarget } from './utils/guild-resolver'
 import { parseTimeWindow } from './utils/time-window'
 import { formatTimeHm } from './summary/preprocess'
@@ -41,6 +42,7 @@ export const name = 'yttrium'
 export const inject = {
   iridium: { required: true },
   puppeteer: { required: false },
+  server: { required: false },
 }
 
 const LlmSlotOverrideSchema = Schema.object({
@@ -114,6 +116,12 @@ export const Config: Schema<YttriumConfig> = Schema.object({
     defaultSearchLimit: Schema.number().min(5).max(100).default(DEFAULT_CONFIG.search.defaultSearchLimit),
     defaultCardMaxItems: Schema.number().min(3).max(30).default(DEFAULT_CONFIG.search.defaultCardMaxItems),
   }).default(DEFAULT_CONFIG.search),
+  web: Schema.object({
+    enabled: Schema.boolean().default(DEFAULT_CONFIG.web.enabled).description('默认关闭；开启后必须配置 ≥16 位访问令牌'),
+    pathPrefix: Schema.string().default(DEFAULT_CONFIG.web.pathPrefix),
+    token: Schema.string().role('secret').default(DEFAULT_CONFIG.web.token),
+    allowQueryToken: Schema.boolean().default(DEFAULT_CONFIG.web.allowQueryToken),
+  }).default(DEFAULT_CONFIG.web),
   guildAliases: Schema.dict(Schema.string()).default({}),
   routes: Schema.dict(
     Schema.object({
@@ -776,12 +784,24 @@ export function apply(ctx: Context, config: YttriumConfig): void {
     },
   })
 
+  const disposeWeb = mountWebArchivePanel(
+    ctx.server,
+    {
+      iridium: ctx.iridium,
+      repo,
+      config: config.web,
+      tzOffsetMinutes: config.summary.tzOffsetMinutes,
+    },
+    logger,
+  )
+
   ctx.on('ready', () => {
     scheduler.start()
     logger.info(`yttrium initialized (${db.driverName}) at ${dbPath}`)
   })
 
   ctx.on('dispose', () => {
+    disposeWeb?.()
     scheduler.stop()
     db.close()
     logger.info('yttrium disposed cleanly')
@@ -828,6 +848,13 @@ export {
 export { buildMergedForwardFragment } from './delivery/forward'
 export { AgenticSearchService } from './search/agent'
 export { executeFastSearch, parseSearchQuery, tokenizeQuery } from './search/syntax'
+export {
+  MIN_WEB_TOKEN_LENGTH,
+  WebArchiveHandler,
+  mountWebArchivePanel,
+  normalizePathPrefix,
+  timingSafeTokenMatch,
+} from './web/server'
 export { ArtifactStore } from './storage/artifacts'
 export { ReportDispatcher } from './delivery/dispatcher'
 export { uploadImagesToGroupAlbum } from './delivery/onebot-album'
