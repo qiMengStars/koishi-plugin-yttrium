@@ -97,45 +97,60 @@ const JUNK_LINK_DOMAINS = new Set([
   'p.qpic.cn',
 ])
 
+const GENERIC_LINK_TITLES = new Set([
+  '哔哩哔哩',
+  'bilibili',
+  '知乎',
+  '小红书',
+  '抖音',
+  '微博',
+  'qq音乐',
+  '网易云音乐',
+  '微信',
+  '公众号',
+  '分享',
+  '链接',
+])
+
 const VALID_CATEGORIES = new Set<TopicCategory>(['tech', 'game', 'life', 'fun', 'mood', 'other'])
 const VALID_TIERS = new Set<TopicTier>(['hero', 'standard', 'compact', 'brief'])
 
-const STATIC_SUMMARY_SYSTEM_PROMPT = `你是群聊洞察编辑「Yttrium（钇）」。请把给定的群聊记录整理为结构化 JSON 日报。
+const STATIC_SUMMARY_SYSTEM_PROMPT = `你是群聊记录编辑「Yttrium（钇）」。请把给定的群聊记录整理为结构化 JSON 日报。
 
 核心要求：
-1. 导语与标题（严禁 AI 播报腔/报菜名）：
-   - **overview 禁止复读总消息数、活跃人数**（页面上已有数字看板）。
-   - **overview 禁止写「从凌晨……午间……下午……最后落在……」式按钟点报菜名流水账**。请用 1–2 句有明确主语、自然克制的人话概括今天群聊的核心主轴或反差氛围，收尾利落。
-   - title 简明有画面感，避免开头用标点或换行切得零碎。
+1. 导语与标题（平实白描，严禁营销号/公关腔）：
+   - **overview 严禁使用「很分裂」「一边……一边……」「认真起来……玩起来则……」「一路折腾」「堪称」「可谓」等刻意制造反差的营销号套话**。
+   - **overview 禁止复读消息数/人数，禁止按钟点报菜名**。请用 1–2 句平实、克制、像群友自己总结今天聊了啥的自然白描，直接点出主要话题即可。
+   - title 同样平实准确，不做夸张修饰。
 2. 四档话题分级与全景覆盖（严禁偏科或大杂烩）：
    - 通览全天全部记录，相隔超过 2 小时且主题无关的事件必须拆开，**绝不强拼成大杂烩**。
    - 按实际体量与讨论深度标注 importance：
      * "hero"（1–2 个）：全天最核心的大讨论，必填 2–3 条 highlights 短要点（每条 25–50 字，脉络清晰）。
-     * "standard"（2–4 个）：有充分来回讨论的中等话题；若含多个时间节点，请用 "HH:mm ..." 换行符 \\n 分行写成简短时间线。
-     * "compact"（2–4 个）：值得独立展示但不必铺陈的中小型话题（约 15–45 条），用 1–2 句精炼概括，最多 1 组引用。
-     * "brief"（若干）：5–15 条的轻松短插曲/小事件，只需 1 句精炼概括（前端会自动收进一张「今日插曲速览」卡），确保不遗漏且版面利落。
+     * "standard"（2–4 个）：有充分来回讨论的中等话题；若含多个 HH:mm 时间节点，请**每个节点单独一行**（用 \\n 换行，行首写 HH:mm ）。
+     * "compact"（2–4 个）：值得独立展示的中小型话题（约 15–45 条），用 1–2 句精炼概括，最多 1 组引用。
+     * "brief"（若干）：5–15 条的短插曲/小事件，只需 1 句精炼概括（前端自动收进「今日插曲速览」卡），确保不遗漏且版面利落。
 3. 话题内聚融合与语义 Tag 回补：
    - 金句/名场面、链接/资源与关键图片归入对应话题内部；输出 category（"tech"|"game"|"life"|"fun"|"mood"|"other"）。
    - 每个话题输出 3–6 个规范化 tags（将黑话、缩写、代称翻译为标准检索词）。
-4. 严守事实归因与时段准确：
-   - **写具体动作（谁发了脚本、谁改了配置、谁说了某句）前，必须核对对应 #seq 行首的真实发言人**，严禁把同屏交替发言的 A 与 B 写串。
-   - **绝不猜测未识别 [图片] 的画面内容**，不要把回复者的话安到发图者头上。
+4. 严守事实归因、图文对应与时段准确：
+   - **写具体动作（谁发了脚本/图、谁改了配置、谁说了某句）前，必须逐条核对对应 #seq 行首的真实发言人**，严禁把同屏交替发言的 A 与 B 写串。
+   - **图文归因铁律**：只有直接属于该话题核心内容的 [图id:xxxxxxxx] 才能选入 featuredMediaIds；且正文必须写明这张图是谁在什么时候发的。**绝不把 A 聊的事（例如某人说去吃饭）与 B 几十分钟后发的不相关图片（例如另一人发的甜品/表情图）混写成同一件事**！若不确定图片画面内容，宁可不选也不要猜。
    - 时段词必须与 HH:mm 严格一致（00–05 凌晨/深夜、06–11 上午、12–13 午间、14–17 下午、18–19 傍晚、20–23 晚间）。
    - 同一事件与链接不得在 topics 与 misc 中重复出现。
 5. 元数据引用规则：
    - 金句仅输出 msgSeqs（单条或 2–4 条对白消息编号，即行首 #数字）及可选短摘录 excerpt；禁止编造消息编号。
-   - 链接仅引用【链接清单】中的 id（linkIds），图片仅引用行内出现的 [图id:xxxxxxxx] 前缀（featuredMediaIds，每个话题最多 2 张，不要选纯文字长截图）。
-   - misc（0–4 条）仅放无法归入任何话题的独立价值信息，附 category（"黑话"|"科普"|"吐槽"|"资源"|"动态"）；**text 开头与句中括号内均不要重复已经作为发言人展示的昵称**（可省略主语或用自然代词）。
+   - 链接仅引用【链接清单】中有具体标题的 id（linkIds），不要引用只有泛化平台名的空链接。
+   - misc（0–4 条）仅放无法归入任何话题的独立价值信息，附 category（"黑话"|"科普"|"吐槽"|"资源"|"动态"）；**text 开头与句中括号内均不要重复已经作为发言人展示的昵称**。
 6. 只输出合法 JSON 对象：
 {
-  "title": "简明有画面感的一句话日报头条标题",
-  "overview": "1–2 句自然人话总览（不报数字、不按钟点报菜名）",
+  "title": "平实准确的今日群聊标题",
+  "overview": "1–2 句平实白描（禁套话、禁报数字、禁报菜名）",
   "topics": [
     {
       "title": "规范化话题标题",
       "importance": "hero" | "standard" | "compact" | "brief",
       "category": "tech" | "game" | "life" | "fun" | "mood" | "other",
-      "summary": "精炼概述；standard 多节点请用 HH:mm 换行分段",
+      "summary": "精炼概述；多个 HH:mm 节点请逐行换行",
       "highlights": ["hero 话题填写 2–3 条短要点"],
       "tags": ["关键词1", "标准检索词2"],
       "anchorSeqs": [101, 108],
@@ -354,6 +369,18 @@ function isUsefulLink(domain: string, url: string): boolean {
   return true
 }
 
+function resolveUsefulLinkTitle(title?: string | null, desc?: string | null): string | null {
+  const cleanTitle = title ? stripInvisibleAndControl(title).trim() : ''
+  if (cleanTitle && !GENERIC_LINK_TITLES.has(cleanTitle.toLowerCase())) {
+    return cleanTitle
+  }
+  const cleanDesc = desc ? stripInvisibleAndControl(desc).trim() : ''
+  if (cleanDesc && !GENERIC_LINK_TITLES.has(cleanDesc.toLowerCase())) {
+    return cleanDesc
+  }
+  return null
+}
+
 function normalizeUrlForDedup(url: string): string {
   return url.trim().replace(/\/+$/, '').toLowerCase()
 }
@@ -494,9 +521,11 @@ export class SummaryPipeline {
 
     const linksCatalog = usefulLinks
       .map((l) => {
-        const title = l.title ? stripInvisibleAndControl(l.title) : l.domain
-        return `#${l.id} [${l.domain}] ${title} (msg #${l.msg_seq})`
+        const resolved = resolveUsefulLinkTitle(l.title, l.desc)
+        if (!resolved) return null
+        return `#${l.id} [${l.domain}] ${resolved} (msg #${l.msg_seq})`
       })
+      .filter((s): s is string => Boolean(s))
       .join('\n')
 
     const dateLabel = formatDateLabel(input.from, input.to, config.tzOffsetMinutes)
@@ -610,6 +639,10 @@ export class SummaryPipeline {
               msgSeq: msg.seq,
               width: m.asset.width,
               height: m.asset.height,
+              senderName:
+                pre.nameMap.get(msg.user_id) ??
+                sanitizeDisplayName(msg.senderSnapshot?.card, msg.senderSnapshot?.nickname, msg.user_id),
+              timestamp: msg.timestamp,
             })
           }
         }
@@ -666,7 +699,7 @@ export class SummaryPipeline {
           msgSeq: rawLink.msg_seq,
           url: safeUrl,
           domain: rawLink.domain,
-          title: rawLink.title ? stripInvisibleAndControl(rawLink.title) : null,
+          title: resolveUsefulLinkTitle(rawLink.title, rawLink.desc),
           desc: rawLink.desc ? stripInvisibleAndControl(rawLink.desc) : null,
           senderName:
             pre.nameMap.get(rawLink.user_id) ??

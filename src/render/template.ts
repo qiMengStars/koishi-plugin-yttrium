@@ -437,6 +437,7 @@ export const EDITORIAL_BASE_CSS = `
     color: #2B3444;
     line-height: 1.62;
     word-break: break-word;
+    text-wrap: pretty;
   }
   .highlight-list {
     list-style: none;
@@ -454,6 +455,7 @@ export const EDITORIAL_BASE_CSS = `
     color: #263041;
     line-height: 1.56;
     padding: 1px 0;
+    text-wrap: pretty;
   }
   .highlight-dot {
     width: 6px;
@@ -476,18 +478,21 @@ export const EDITORIAL_BASE_CSS = `
     align-items: flex-start;
     gap: 7px;
     font-size: 12.3px;
-    line-height: 1.54;
+    line-height: 1.56;
     color: #2C3545;
+    text-wrap: pretty;
   }
   .tl-time {
     font-size: 10px;
     font-weight: 700;
+    font-variant-numeric: tabular-nums;
     color: var(--t-accent, var(--accent));
     background: var(--t-soft, var(--accent-soft));
     border-radius: 4px;
     padding: 1px 5px;
     margin-top: 2px;
     flex-shrink: 0;
+    white-space: nowrap;
   }
   .brief-split {
     display: flex;
@@ -495,28 +500,57 @@ export const EDITORIAL_BASE_CSS = `
     align-items: flex-start;
   }
   .brief-split .topic-summary { flex: 1; min-width: 0; font-size: 12.2px; }
+  .media-figure {
+    position: relative;
+    margin: 0;
+    display: block;
+    flex-shrink: 0;
+  }
+  .media-credit {
+    position: absolute;
+    right: 4px;
+    bottom: 4px;
+    max-width: calc(100% - 8px);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    background: rgba(18, 24, 34, 0.64);
+    color: #FFFFFF;
+    font-size: 8.8px;
+    line-height: 1.3;
+    padding: 1.5px 5px;
+    border-radius: 4px;
+    font-weight: 500;
+  }
   .brief-thumb {
-    width: 86px;
-    height: 86px;
+    width: 88px;
+    height: 88px;
     border-radius: 9px;
     object-fit: cover;
     border: 1px solid var(--line);
-    flex-shrink: 0;
+    display: block;
     background: var(--quote-bg);
   }
   .inline-person {
     display: inline-flex;
     align-items: center;
     gap: 2.5px;
-    background: var(--t-soft, #F1F4F8);
+    background: var(--p-bg, var(--t-soft, #F1F4F8));
     border-radius: 999px;
-    padding: 0 5px 0 1.5px;
+    padding: 0 5.5px 0 2px;
     margin: 0 1px;
     vertical-align: -2px;
-    font-size: 11.5px;
+    font-size: 11.4px;
     font-weight: 600;
-    color: var(--t-accent, var(--accent));
-    line-height: 1.35;
+    color: var(--p-ink, var(--t-accent, var(--accent)));
+    line-height: 1.36;
+    white-space: nowrap;
+  }
+  .at-sign {
+    font-weight: 700;
+    opacity: 0.85;
+    margin-left: 1.5px;
+    margin-right: 0.5px;
   }
   .inline-ava {
     width: 13px;
@@ -526,6 +560,56 @@ export const EDITORIAL_BASE_CSS = `
     display: block;
     flex-shrink: 0;
   }
+  .inline-file {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    background: #F4F1EA;
+    border: 1px solid #E3DCCF;
+    color: #5C492B;
+    border-radius: 5px;
+    padding: 0 5px;
+    margin: 0 1px;
+    font-size: 11.1px;
+    font-weight: 600;
+    line-height: 1.35;
+    vertical-align: 0;
+    white-space: nowrap;
+  }
+  .inline-file-dot {
+    width: 5px;
+    height: 5px;
+    border-radius: 1.5px;
+    background: #A4834E;
+    flex-shrink: 0;
+  }
+  .inline-cmd {
+    display: inline-block;
+    background: #F2EFF7;
+    border: 1px solid #DDD6EA;
+    color: #574478;
+    border-radius: 5px;
+    padding: 0 4.5px;
+    margin: 0 1px;
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1.35;
+    white-space: nowrap;
+  }
+  .inline-time {
+    display: inline-block;
+    background: #EEF2F7;
+    color: #46586D;
+    border-radius: 4px;
+    padding: 0 4px;
+    margin-right: 2px;
+    font-size: 10.3px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.36;
+    white-space: nowrap;
+  }
+  .time-lead { white-space: nowrap; }
   .media-grid {
     display: grid;
     gap: 6px;
@@ -563,11 +647,16 @@ export const EDITORIAL_BASE_CSS = `
     margin-bottom: 3px;
   }
   .quote-ed-flow {
-    display: flow-root;
     font-size: 12px;
     color: #2E3747;
-    line-height: 1.54;
+    line-height: 1.56;
     word-break: break-word;
+    text-wrap: pretty;
+  }
+  .quote-ed-flow::after {
+    content: "";
+    display: block;
+    clear: both;
   }
   .quote-ed-attr {
     float: right;
@@ -910,51 +999,117 @@ function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
+const PERSON_PALETTES: Array<{ bg: string; ink: string }> = [
+  { bg: '#EBF2F9', ink: '#2F557A' }, // slate blue
+  { bg: '#EAF4EE', ink: '#33664D' }, // sage green
+  { bg: '#F2EEF8', ink: '#5A4578' }, // soft lavender
+  { bg: '#F9EFEA', ink: '#8C4E35' }, // warm terracotta
+  { bg: '#F7F1E4', ink: '#7A5B2A' }, // ochre sand
+  { bg: '#F8ECF1', ink: '#85425E' }, // dusty rose
+  { bg: '#E8F4F5', ink: '#2A6368' }, // calm teal
+  { bg: '#ECEFFA', ink: '#3E4C80' }, // muted indigo
+]
+
+export function getPersonPalette(name: string): { bg: string; ink: string } {
+  let hash = 0
+  for (const ch of name) {
+    hash = (hash * 31 + (ch.codePointAt(0) ?? 0)) >>> 0
+  }
+  return PERSON_PALETTES[hash % PERSON_PALETTES.length]
+}
+
+const FILENAME_SRC =
+  '[\\w\\u4e00-\\u9fff-]{1,32}\\.(?:zip|rar|7z|tar|gz|bat|sh|cmd|ps1|py|ts|tsx|js|jsx|cjs|mjs|json|yml|yaml|md|txt|pdf|db|sqlite|exe|apk|png|jpe?g|webp|gif|mp4|mp3|wav)'
+const CMD_SRC = '(?<![:/\\w\\u4e00-\\u9fff])\\/[\\w\\u4e00-\\u9fff.-]{2,18}'
+const TIME_SRC = '(?<!\\d)\\d{1,2}:\\d{2}(?!\\d)'
+
 /**
- * Safely embeds inline circular micro-avatars next to recognized speaker names
- * inside prose. Every plain segment and matched name is HTML-escaped.
+ * Safely renders inline entities inside prose:
+ * - Distinct per-character pastel pills for speaker names (with '@' BEFORE avatar)
+ * - Rounded-square chips for filenames & slash commands
+ * - Monospace badges for inline HH:mm timestamps bound to the next short phrase
+ * Every plain segment and matched token is HTML-escaped.
  */
 export function renderProseWithInlineAvatars(
   text: string,
   vm: ReportViewModel,
   mediaMap: MediaDataUriMap,
 ): string {
-  const avatars = vm.speakerAvatars
-  if (!avatars || !text) return escapeHtml(text)
+  if (!text) return ''
 
+  const avatars = vm.speakerAvatars ?? {}
   const candidates = Object.entries(avatars)
     .filter(([name, sha]) => [...name].length >= 2 && sha && mediaMap[sha]?.startsWith('data:image/'))
     .sort((a, b) => b[0].length - a[0].length)
     .slice(0, 24)
-
-  if (candidates.length === 0) return escapeHtml(text)
 
   const uriByName = new Map<string, string>()
   for (const [name, sha] of candidates) {
     uriByName.set(name, mediaMap[sha])
   }
 
-  const re = new RegExp(`@?(${candidates.map(([n]) => escapeRegExp(n)).join('|')})`, 'g')
-  const parts: string[] = []
+  const partsSpec: string[] = []
+  if (candidates.length > 0) {
+    partsSpec.push(`(?<person>@?(?:${candidates.map(([n]) => escapeRegExp(n)).join('|')}))`)
+  }
+  partsSpec.push(`(?<file>${FILENAME_SRC})`)
+  partsSpec.push(`(?<cmd>${CMD_SRC})`)
+  partsSpec.push(`(?<time>${TIME_SRC})`)
+
+  const re = new RegExp(partsSpec.join('|'), 'g')
+  const out: string[] = []
   let lastIdx = 0
   let m: RegExpExecArray | null
+
+  const renderPersonPill = (rawMatch: string): string => {
+    const hasAt = rawMatch.startsWith('@')
+    const name = hasAt ? rawMatch.slice(1) : rawMatch
+    const uri = uriByName.get(name)
+    if (!uri) return escapeHtml(rawMatch)
+    const pal = getPersonPalette(name)
+    const atHtml = hasAt ? '<span class="at-sign">@</span>' : ''
+    return `<span class="inline-person" style="--p-bg:${pal.bg};--p-ink:${pal.ink};">${atHtml}<img class="inline-ava" src="${escapeHtml(uri)}" alt="" /><span>${escapeHtml(name)}</span></span>`
+  }
+
   while ((m = re.exec(text)) !== null) {
     if (m.index > lastIdx) {
-      parts.push(escapeHtml(text.slice(lastIdx, m.index)))
+      out.push(escapeHtml(text.slice(lastIdx, m.index)))
     }
-    const whole = m[0]
-    const name = m[1]
-    const label = whole.startsWith('@') ? `@${name}` : name
-    const uri = uriByName.get(name)!
-    parts.push(
-      `<span class="inline-person"><img class="inline-ava" src="${escapeHtml(uri)}" alt="" /><span>${escapeHtml(label)}</span></span>`,
-    )
-    lastIdx = m.index + whole.length
+    const groups = m.groups ?? {}
+    if (groups.person) {
+      out.push(renderPersonPill(groups.person))
+    } else if (groups.file) {
+      out.push(
+        `<span class="inline-file"><span class="inline-file-dot"></span><span>${escapeHtml(groups.file)}</span></span>`,
+      )
+    } else if (groups.cmd) {
+      out.push(`<span class="inline-cmd">${escapeHtml(groups.cmd)}</span>`)
+    } else if (groups.time) {
+      // Bind inline timestamp with immediately following short whitespace + next token/word so it never dangles orphaned at line end
+      const after = text.slice(m.index + groups.time.length)
+      const wsMatch = /^\s+/.exec(after)
+      const nextPerson =
+        candidates.length > 0 && wsMatch
+          ? new RegExp(`^@?(?:${candidates.map(([n]) => escapeRegExp(n)).join('|')})`).exec(
+              after.slice(wsMatch[0].length),
+            )
+          : null
+      if (wsMatch && nextPerson) {
+        const pillHtml = renderPersonPill(nextPerson[0])
+        out.push(`<span class="time-lead"><span class="inline-time">${escapeHtml(groups.time)}</span>${pillHtml}</span>`)
+        re.lastIndex = m.index + groups.time.length + wsMatch[0].length + nextPerson[0].length
+      } else {
+        out.push(`<span class="inline-time">${escapeHtml(groups.time)}</span>`)
+      }
+    } else {
+      out.push(escapeHtml(m[0]))
+    }
+    lastIdx = re.lastIndex
   }
   if (lastIdx < text.length) {
-    parts.push(escapeHtml(text.slice(lastIdx)))
+    out.push(escapeHtml(text.slice(lastIdx)))
   }
-  return parts.join('')
+  return out.join('')
 }
 
 function renderSparkline(hourly: number[]): string {
@@ -1094,31 +1249,33 @@ function renderQuoteGroupHtml(
   if (uniqueUsers.size === 1) {
     const sp = merged[0]
     const hm = formatTimeHm(sp.timestamp, vm.tzOffsetMinutes)
+    const pal = getPersonPalette(sp.senderName)
     const react = sp.reactionSum > 0 ? `<span class="react-badge">赞 ${sp.reactionSum}</span>` : ''
-    const attrHtml = `<span class="quote-ed-attr">${react}${renderAvatar(sp.avatarSha256, sp.senderName, mediaMap, 'inline-ava', 'stack-ava-fb')}<span class="quote-author">${escapeHtml(sp.senderName)}</span><span>${escapeHtml(hm)}</span></span>`
+    const attrHtml = `<span class="quote-ed-attr">${react}${renderAvatar(sp.avatarSha256, sp.senderName, mediaMap, 'inline-ava', 'stack-ava-fb')}<span class="quote-author" style="color:${pal.ink}">${escapeHtml(sp.senderName)}</span><span>${escapeHtml(hm)}</span></span>`
     const headLines = sp.texts
       .slice(0, -1)
       .map((t) => `<div class="quote-ed-line">${renderProseWithInlineAvatars(t, vm, mediaMap)}</div>`)
       .join('')
     const lastText = sp.texts[sp.texts.length - 1]
-    return `<div class="quote-editorial">${headLines}<div class="quote-ed-flow">${attrHtml}<span>${renderProseWithInlineAvatars(lastText, vm, mediaMap)}</span></div></div>`
+    // Place floated attribution AFTER text so Chromium anchors it to the bottom-right of the last line (never line 1!)
+    return `<div class="quote-editorial">${headLines}<div class="quote-ed-flow"><span>${renderProseWithInlineAvatars(lastText, vm, mediaMap)}</span>${attrHtml}</div></div>`
   }
 
-  // Multi-speaker mini dialogue bubbles with subtle alternating tint
+  // Multi-speaker mini dialogue bubbles with distinct per-character colors
   const userOrder = new Map<string, number>()
   const turns = merged
     .map((sp) => {
       if (!userOrder.has(sp.userId)) userOrder.set(sp.userId, userOrder.size)
-      const isAlt = (userOrder.get(sp.userId) ?? 0) % 2 === 1
+      const pal = getPersonPalette(sp.senderName)
       const hm = formatTimeHm(sp.timestamp, vm.tzOffsetMinutes)
       const react = sp.reactionSum > 0 ? `<span class="react-badge">赞 ${sp.reactionSum}</span>` : ''
       const bodyLines = sp.texts
         .map((t) => `<div class="dlg-line">${renderProseWithInlineAvatars(t, vm, mediaMap)}</div>`)
         .join('')
-      return `<div class="dlg-turn${isAlt ? ' alt' : ''}">
+      return `<div class="dlg-turn">
         ${renderAvatar(sp.avatarSha256, sp.senderName, mediaMap, 'quote-avatar', 'quote-avatar-fallback')}
-        <div class="dlg-bubble">
-          <div class="quote-meta"><span class="quote-author">${escapeHtml(sp.senderName)}</span><span>${escapeHtml(hm)}</span>${react}</div>
+        <div class="dlg-bubble" style="background:${pal.bg};border-color:transparent;">
+          <div class="quote-meta"><span class="quote-author" style="color:${pal.ink}">${escapeHtml(sp.senderName)}</span><span>${escapeHtml(hm)}</span>${react}</div>
           ${bodyLines}
         </div>
       </div>`
@@ -1146,12 +1303,23 @@ function renderSummaryBodyHtml(
     return `<p class="topic-summary">${renderProseWithInlineAvatars(rawSummary, vm, mediaMap)}</p><ul class="highlight-list">${bullets}</ul>`
   }
 
-  // Standard: detect multi-line HH:mm timeline beats
-  const lines = rawSummary
+  // Standard / compact: detect explicit multi-line HH:mm beats OR auto-split inline multi-timestamp paragraphs
+  const timelineRe = /^(\d{1,2}:\d{2})\s+(.+)$/
+  let lines = rawSummary
     .split(/\r?\n+/)
     .map((s) => s.trim())
     .filter(Boolean)
-  const timelineRe = /^(\d{1,2}:\d{2})\s+(.+)$/
+
+  if (lines.length === 1) {
+    const inlineSplit = rawSummary
+      .split(/(?<=[。！？；])\s*(?=\d{1,2}:\d{2}\s+)/)
+      .map((s) => s.trim())
+      .filter(Boolean)
+    if (inlineSplit.length >= 2) {
+      lines = inlineSplit
+    }
+  }
+
   const matchedBeats = lines.map((l) => timelineRe.exec(l)).filter((m): m is RegExpExecArray => Boolean(m))
   if (lines.length >= 2 && matchedBeats.length >= 2) {
     const rows = lines
@@ -1203,17 +1371,28 @@ export function renderTopicCardHtml(
     )
     .slice(0, 2)
 
+  const renderMediaFigure = (
+    item: { media: ReportTopicModel['media'][number]; uri: string },
+    imgCls: string,
+  ): string => {
+    const creditParts: string[] = []
+    if (item.media.senderName) creditParts.push(item.media.senderName)
+    if (item.media.timestamp) creditParts.push(formatTimeHm(item.media.timestamp, vm.tzOffsetMinutes))
+    const creditHtml =
+      creditParts.length > 0
+        ? `<span class="media-credit">${escapeHtml(creditParts.join(' · '))}</span>`
+        : ''
+    return `<figure class="media-figure"><img class="${imgCls}" src="${escapeHtml(item.uri)}" alt="${escapeHtml(item.media.visionSummary ?? '')}" />${creditHtml}</figure>`
+  }
+
   const isCompactSplit = (tier === 'compact' || tier === 'brief') && thumbItems.length === 1
   const summaryHtml = renderSummaryBodyHtml(topic, vm, mediaMap)
   const bodyHtml = isCompactSplit
-    ? `<div class="brief-split">${summaryHtml}<img class="brief-thumb" src="${escapeHtml(thumbItems[0].uri)}" alt="${escapeHtml(thumbItems[0].media.visionSummary ?? '')}" /></div>`
+    ? `<div class="brief-split">${summaryHtml}${renderMediaFigure(thumbItems[0], 'brief-thumb')}</div>`
     : `${summaryHtml}${
         thumbItems.length > 0
           ? `<div class="media-grid cols-${thumbItems.length}">${thumbItems
-              .map(
-                (x) =>
-                  `<img class="media-thumb" src="${escapeHtml(x.uri)}" alt="${escapeHtml(x.media.visionSummary ?? '')}" />`,
-              )
+              .map((x) => renderMediaFigure(x, 'media-thumb'))
               .join('')}</div>`
           : ''
       }`
@@ -1226,9 +1405,11 @@ export function renderTopicCardHtml(
           .join('')}</div>`
       : ''
 
+  // In static PNG cards, hide generic titleless links (e.g. bare `b23.tv` / `哔哩哔哩`)
+  const displayLinks = interactive ? topic.links : topic.links.filter((l) => Boolean(l.title && l.title.trim()))
   const linksHtml =
-    topic.links.length > 0
-      ? `<div class="link-chips">${topic.links
+    displayLinks.length > 0
+      ? `<div class="link-chips">${displayLinks
           .map((l) => {
             const safeUrl = sanitizeHttpUrl(l.url)
             if (!safeUrl) return ''

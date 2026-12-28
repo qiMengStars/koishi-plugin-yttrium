@@ -226,6 +226,8 @@ export interface ReportMediaItem {
   msgSeq: number
   width?: number | null
   height?: number | null
+  senderName?: string | null
+  timestamp?: number | null
 }
 
 export interface ReportTopicModel {

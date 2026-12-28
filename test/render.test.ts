@@ -131,10 +131,40 @@ describe('Renderer & HTML export', () => {
     expect(html).toContain('第 1/2 页')
     expect(html).toContain('#测试标签')
 
-    // @Mention keeps '@' inside the colored inline-person pill
-    vm.topics[0].summary = '请 @Alice 检查一下'
+    // @Mention places '@' BEFORE avatar inside the colored inline-person pill with per-character color
+    vm.topics[0].summary = '16:12 请 @Alice 检查 bundle.zip 与 /status。19:01 再看 start-bot.bat。'
     const mentionHtml = buildPageHtml(vm, mediaMap, [0], 1, 1)
-    expect(mentionHtml).toContain('<span>@Alice</span>')
+    expect(mentionHtml).toContain('<span class="at-sign">@</span><img class="inline-ava"')
+    expect(mentionHtml).toContain('<span>Alice</span>')
+    expect(mentionHtml).toContain('--p-bg:')
+    expect(mentionHtml).toContain('inline-file')
+    expect(mentionHtml).toContain('bundle.zip')
+    expect(mentionHtml).toContain('start-bot.bat')
+    expect(mentionHtml).toContain('inline-cmd')
+    expect(mentionHtml).toContain('/status')
+    // Single-line multi-timestamp prose auto-splits into mini-timeline rows
+    expect(mentionHtml).toContain('mini-timeline')
+    expect(mentionHtml).toContain('tl-time')
+    // Single-speaker quote places floated attribution AFTER text span for true bottom-right anchoring
+    expect(mentionHtml.indexOf('第二句')).toBeLessThan(mentionHtml.indexOf('class="quote-ed-attr"'))
+
+    // Titleless generic links are hidden in static PNG mode, while image provenance badge renders
+    vm.topics[0].links.push({
+      msgSeq: 14,
+      url: 'https://b23.tv/ABC',
+      domain: 'b23.tv',
+      title: null,
+      desc: null,
+      senderName: 'Alice',
+      timestamp: 1_700_010_700_000,
+    })
+    vm.topics[0].media = [
+      { sha256: 'ava_alice', kind: 'image', mime: 'image/webp', visionSummary: null, msgSeq: 15, senderName: 'Alice', timestamp: 1_700_010_800_000 },
+    ]
+    const staticHtml = buildPageHtml(vm, mediaMap, [0], 1, 1)
+    expect(staticHtml).not.toContain('b23.tv')
+    expect(staticHtml).toContain('media-credit')
+    expect(staticHtml).toContain('Alice · ')
 
     // Brief topics collapse into one 今日插曲速览 card alongside compact/hero cards
     vm.topics.push({
