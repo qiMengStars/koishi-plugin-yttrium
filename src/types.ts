@@ -209,7 +209,7 @@ export interface ReportLinkItem {
   timestamp: number
 }
 
-export type TopicTier = 'hero' | 'standard' | 'brief'
+export type TopicTier = 'hero' | 'standard' | 'compact' | 'brief'
 export type TopicCategory = 'tech' | 'game' | 'life' | 'fun' | 'mood' | 'other'
 
 export interface TopicParticipant {

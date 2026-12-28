@@ -98,39 +98,44 @@ const JUNK_LINK_DOMAINS = new Set([
 ])
 
 const VALID_CATEGORIES = new Set<TopicCategory>(['tech', 'game', 'life', 'fun', 'mood', 'other'])
-const VALID_TIERS = new Set<TopicTier>(['hero', 'standard', 'brief'])
+const VALID_TIERS = new Set<TopicTier>(['hero', 'standard', 'compact', 'brief'])
 
 const STATIC_SUMMARY_SYSTEM_PROMPT = `你是群聊洞察编辑「Yttrium（钇）」。请把给定的群聊记录整理为结构化 JSON 日报。
 
 核心要求：
-1. 全景均衡覆盖（严禁偏科或大杂烩）：
-   - 通览全天从早到晚的全部记录，既不要把某 1–2 个话题无限铺陈，也不要漏掉有价值的短插曲/独立讨论。
-   - **严禁大杂烩**：相隔超过 2 小时且主题无关的事件必须拆成独立话题，不要强行合并成一张跨半天的大卡。
-   - 按实际体量与热度给每个话题标注 importance：
-     * "hero"（1–2 个）：全天消息最多、讨论最深的主线话题；必须提供 2–3 条 highlights 短要点（每条 25–55 字，脉络清晰）。
-     * "standard"（2–5 个）：中等体量话题；若含多个时间转折，请用 "HH:mm ..." 以换行符 \\n 分行写成简短时间线，方便扫读。
-     * "brief"（若干）：10–30 条消息的小插曲或轻松收尾；用 1–2 句精炼概括，最多 0–1 条引用，绝不注水硬撑。
-2. 话题内聚融合与语义 Tag 回补：
-   - 属于某话题的金句/名场面、链接/资源与关键图片必须归入该话题内部；输出 category（"tech"|"game"|"life"|"fun"|"mood"|"other"）。
+1. 导语与标题（严禁 AI 播报腔/报菜名）：
+   - **overview 禁止复读总消息数、活跃人数**（页面上已有数字看板）。
+   - **overview 禁止写「从凌晨……午间……下午……最后落在……」式按钟点报菜名流水账**。请用 1–2 句有明确主语、自然克制的人话概括今天群聊的核心主轴或反差氛围，收尾利落。
+   - title 简明有画面感，避免开头用标点或换行切得零碎。
+2. 四档话题分级与全景覆盖（严禁偏科或大杂烩）：
+   - 通览全天全部记录，相隔超过 2 小时且主题无关的事件必须拆开，**绝不强拼成大杂烩**。
+   - 按实际体量与讨论深度标注 importance：
+     * "hero"（1–2 个）：全天最核心的大讨论，必填 2–3 条 highlights 短要点（每条 25–50 字，脉络清晰）。
+     * "standard"（2–4 个）：有充分来回讨论的中等话题；若含多个时间节点，请用 "HH:mm ..." 换行符 \\n 分行写成简短时间线。
+     * "compact"（2–4 个）：值得独立展示但不必铺陈的中小型话题（约 15–45 条），用 1–2 句精炼概括，最多 1 组引用。
+     * "brief"（若干）：5–15 条的轻松短插曲/小事件，只需 1 句精炼概括（前端会自动收进一张「今日插曲速览」卡），确保不遗漏且版面利落。
+3. 话题内聚融合与语义 Tag 回补：
+   - 金句/名场面、链接/资源与关键图片归入对应话题内部；输出 category（"tech"|"game"|"life"|"fun"|"mood"|"other"）。
    - 每个话题输出 3–6 个规范化 tags（将黑话、缩写、代称翻译为标准检索词）。
-3. 严守事实与时段准确：
-   - 只能依据真实看到的文字与摘要描述，**绝不猜测未识别 [图片] 的画面内容**，也不要把回复者的话安到发图者头上。
+4. 严守事实归因与时段准确：
+   - **写具体动作（谁发了脚本、谁改了配置、谁说了某句）前，必须核对对应 #seq 行首的真实发言人**，严禁把同屏交替发言的 A 与 B 写串。
+   - **绝不猜测未识别 [图片] 的画面内容**，不要把回复者的话安到发图者头上。
    - 时段词必须与 HH:mm 严格一致（00–05 凌晨/深夜、06–11 上午、12–13 午间、14–17 下午、18–19 傍晚、20–23 晚间）。
    - 同一事件与链接不得在 topics 与 misc 中重复出现。
-4. 元数据引用规则：
+5. 元数据引用规则：
    - 金句仅输出 msgSeqs（单条或 2–4 条对白消息编号，即行首 #数字）及可选短摘录 excerpt；禁止编造消息编号。
    - 链接仅引用【链接清单】中的 id（linkIds），图片仅引用行内出现的 [图id:xxxxxxxx] 前缀（featuredMediaIds，每个话题最多 2 张，不要选纯文字长截图）。
-   - misc（0–4 条）仅放无法归入任何话题的独立价值信息，附上 category（"黑话"|"科普"|"吐槽"|"资源"|"动态"），且 **text 开头不要重复发言人昵称**。
-5. 只输出合法 JSON 对象：
+   - misc（0–4 条）仅放无法归入任何话题的独立价值信息，附 category（"黑话"|"科普"|"吐槽"|"资源"|"动态"）；**text 开头与句中括号内均不要重复已经作为发言人展示的昵称**（可省略主语或用自然代词）。
+6. 只输出合法 JSON 对象：
 {
   "title": "简明有画面感的一句话日报头条标题",
-  "overview": "2 句精炼总览导语（严格贴合实际时段）",
+  "overview": "1–2 句自然人话总览（不报数字、不按钟点报菜名）",
   "topics": [
     {
       "title": "规范化话题标题",
-      "importance": "hero" | "standard" | "brief",
+      "importance": "hero" | "standard" | "compact" | "brief",
       "category": "tech" | "game" | "life" | "fun" | "mood" | "other",
-      "summary": "1–3 句概述；standard 若有多节点请用 HH:mm 换行分段",
+      "summary": "精炼概述；standard 多节点请用 HH:mm 换行分段",
       "highlights": ["hero 话题填写 2–3 条短要点"],
       "tags": ["关键词1", "标准检索词2"],
       "anchorSeqs": [101, 108],
@@ -140,19 +145,19 @@ const STATIC_SUMMARY_SYSTEM_PROMPT = `你是群聊洞察编辑「Yttrium（钇�
     }
   ],
   "misc": [
-    { "kind": "quote" | "link" | "note", "category": "黑话", "text": "简洁内容（不重复主语昵称）", "msgSeq": 200, "linkId": 2 }
+    { "kind": "quote" | "link" | "note", "category": "黑话", "text": "简洁内容（不重复发言人昵称）", "msgSeq": 200, "linkId": 2 }
   ]
 }`
 
 const STATIC_CHUNK_SYSTEM_PROMPT = `你是群聊分段提炼助手。请均衡提取本段聊天中全部有价值的话题（不要只抓一两个大话题而遗漏短插曲），不要强行合并无关事件。
-严禁猜测未识别 [图片] 的画面，保持 HH:mm 时段准确。仅输出合法 JSON：
+写动作前务必核对行首真实发言人；严禁猜测未识别 [图片] 的画面，保持 HH:mm 时段准确。仅输出合法 JSON：
 {
   "title": "分段标题",
   "overview": "分段简述",
   "topics": [
     {
       "title": "话题标题",
-      "importance": "hero" | "standard" | "brief",
+      "importance": "hero" | "standard" | "compact" | "brief",
       "category": "tech" | "game" | "life" | "fun" | "mood" | "other",
       "summary": "简洁脉络摘要",
       "highlights": [],
@@ -505,7 +510,6 @@ export class SummaryPipeline {
     const metaHeader = [
       `群名：${guildName}（${input.guildId}）`,
       `时段：${dateLabel}`,
-      `统计：${totalMessagesCount} 条有效消息 / ${activeUsersCount} 位活跃群友`,
       `语气要求：${config.tonePrompt}`,
     ].join('\n')
 
@@ -753,10 +757,12 @@ export class SummaryPipeline {
       .sort((a, b) => a.startTs - b.startTs || a.endTs - b.endTs)
       .map((t, idx) => ({ ...t, index: idx + 1 }))
 
-    // Normalize tier guardrails: brief for small topics, max 2 hero topics
+    // Normalize 4-tier guardrails: hero / standard / compact / brief
     for (const t of topics) {
-      if (t.messageCount <= 22 && t.participantCount < 6) {
+      if (t.messageCount <= 16 && t.participantCount <= 4) {
         t.tier = 'brief'
+      } else if (t.tier === 'brief' && (t.messageCount >= 30 || t.participantCount >= 6)) {
+        t.tier = 'compact'
       }
     }
     const heroCandidates = topics
@@ -768,6 +774,18 @@ export class SummaryPipeline {
     if (heroCandidates.length === 0 && topics.length >= 2) {
       const top = [...topics].sort((a, b) => b.heatScore - a.heatScore)[0]
       if (top && top.messageCount >= 40) top.tier = 'hero'
+    }
+    if (topics.length > 0 && topics.every((t) => t.tier === 'brief')) {
+      for (const t of topics) t.tier = 'compact'
+    }
+
+    const cleanMiscText = (raw: string, senderName?: string): string => {
+      let text = stripLeadingSpeakerName(raw, senderName)
+      if (senderName) {
+        const escaped = senderName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+        text = text.replace(new RegExp(`[（(]${escaped}[）)]`, 'g'), '')
+      }
+      return text.replace(/\s{2,}/g, ' ').trim()
     }
 
     const misc: ReportMiscItem[] = []
@@ -782,7 +800,7 @@ export class SummaryPipeline {
           misc.push({
             kind: 'link',
             category: item.category ?? '资源',
-            text: stripLeadingSpeakerName(item.text, sName),
+            text: cleanMiscText(item.text, sName),
             url: safeUrl,
             senderName: sName,
             avatarSha256: avatarByUserId.get(rawLink.user_id) ?? null,
@@ -797,12 +815,22 @@ export class SummaryPipeline {
       misc.push({
         kind: item.kind,
         category: item.category ?? (item.kind === 'quote' ? '金句' : '拾遗'),
-        text: stripLeadingSpeakerName(resolveAtMentions(item.text, pre.nameMap), sName),
+        text: cleanMiscText(resolveAtMentions(item.text, pre.nameMap), sName),
         msgSeq: msg?.seq,
         senderName: sName,
         avatarSha256: msg ? (avatarByUserId.get(msg.user_id) ?? null) : null,
         timestamp: msg?.timestamp,
       })
+    }
+
+    let hourlyDistribution = stats.hourlyDistribution
+    if (pre.suppressedUsers.size > 0) {
+      const buckets = new Array<number>(24).fill(0)
+      for (const m of activeMessages) {
+        const h = new Date(m.timestamp + config.tzOffsetMinutes * 60_000).getUTCHours()
+        if (h >= 0 && h < 24) buckets[h] += 1
+      }
+      hourlyDistribution = buckets
     }
 
     const topSpeakers = stats.topSpeakers
@@ -836,7 +864,7 @@ export class SummaryPipeline {
         linkCount: usefulLinks.length,
         forwardCount: stats.forwardCount,
         fileCount: stats.fileCount,
-        hourlyDistribution: stats.hourlyDistribution,
+        hourlyDistribution,
         topSpeakers,
         eventCounts: stats.eventCounts,
       },

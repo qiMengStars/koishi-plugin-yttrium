@@ -304,13 +304,13 @@ export const EDITORIAL_BASE_CSS = `
   }
   .topic-card.tier-hero {
     border-top-width: 3.5px;
-    background: linear-gradient(180deg, var(--t-soft, #EDF3F8) 0%, #FFFFFF 46px);
+    background: linear-gradient(180deg, var(--t-soft, #EDF3F8) 0%, #FFFFFF 44px);
     padding: 13px 14px 12px;
   }
-  .topic-card.tier-brief {
+  .topic-card.tier-compact {
     padding: 10px 12px 10px;
     border-top-width: 2px;
-    background: #FCFDFE;
+    background: #FFFFFF;
   }
   .eyebrow-row {
     display: flex;
@@ -335,6 +335,12 @@ export const EDITORIAL_BASE_CSS = `
     background: var(--t-soft, var(--accent-soft));
     border-radius: 5px;
     padding: 1px 6px;
+  }
+  .tag-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    margin-top: 8px;
   }
   .mini-tag {
     font-size: 9.5px;
@@ -372,7 +378,7 @@ export const EDITORIAL_BASE_CSS = `
     word-break: break-word;
   }
   .tier-hero .topic-title { font-size: 15px; font-weight: 800; }
-  .tier-brief .topic-title { font-size: 13.2px; }
+  .tier-compact .topic-title { font-size: 13.4px; }
   .topic-meta-bar {
     display: flex;
     align-items: center;
@@ -434,21 +440,20 @@ export const EDITORIAL_BASE_CSS = `
   }
   .highlight-list {
     list-style: none;
-    margin-top: 7px;
+    margin-top: 8px;
     display: flex;
     flex-direction: column;
-    gap: 5px;
+    gap: 6px;
+    padding-left: 2px;
   }
   .highlight-item {
     display: flex;
     align-items: flex-start;
-    gap: 6px;
+    gap: 7px;
     font-size: 12.3px;
     color: #263041;
-    line-height: 1.52;
-    background: #F8FAFC;
-    border-radius: 8px;
-    padding: 6px 8px;
+    line-height: 1.56;
+    padding: 1px 0;
   }
   .highlight-dot {
     width: 6px;
@@ -545,44 +550,37 @@ export const EDITORIAL_BASE_CSS = `
     gap: 7px;
   }
   .quote-editorial {
-    position: relative;
     background: var(--quote-bg);
     border-left: 3px solid var(--t-accent, var(--accent));
-    border-radius: 0 10px 10px 0;
-    padding: 8px 11px 7px 14px;
+    border-radius: 0 9px 9px 0;
+    padding: 7px 10px 7px 11px;
   }
-  .quote-mark {
-    position: absolute;
-    left: 5px;
-    top: 2px;
-    font-size: 20px;
-    line-height: 1;
-    color: var(--t-accent, var(--accent));
-    opacity: 0.25;
-    font-weight: 800;
-  }
-  .quote-ed-text {
+  .quote-ed-line {
     font-size: 12px;
     color: #2E3747;
     line-height: 1.54;
-    padding-left: 6px;
+    word-break: break-word;
+    margin-bottom: 3px;
+  }
+  .quote-ed-flow {
+    display: flow-root;
+    font-size: 12px;
+    color: #2E3747;
+    line-height: 1.54;
     word-break: break-word;
   }
-  .quote-ed-text + .quote-ed-text { margin-top: 3px; }
   .quote-ed-attr {
-    display: flex;
+    float: right;
+    display: inline-flex;
     align-items: center;
-    justify-content: flex-end;
-    gap: 5px;
-    margin-top: 5px;
-    font-size: 10.5px;
+    gap: 4px;
+    margin: 2px 0 0 10px;
+    font-size: 10.2px;
     color: var(--subtle);
+    white-space: nowrap;
   }
   .quote-dialogue {
-    background: #F8FAFC;
-    border: 1px solid var(--line);
-    border-radius: 10px;
-    padding: 8px 9px;
+    padding: 2px 0 0;
     display: flex;
     flex-direction: column;
     gap: 6px;
@@ -592,7 +590,10 @@ export const EDITORIAL_BASE_CSS = `
     gap: 7px;
     align-items: flex-start;
   }
-  .dlg-turn.alt .dlg-bubble { background: var(--t-soft, #EDF3F8); }
+  .dlg-turn.alt .dlg-bubble {
+    background: var(--t-soft, #EDF3F8);
+    border-color: transparent;
+  }
   .quote-avatar {
     width: 22px;
     height: 22px;
@@ -619,8 +620,8 @@ export const EDITORIAL_BASE_CSS = `
   .dlg-bubble {
     min-width: 0;
     flex: 1;
-    background: #FFFFFF;
-    border: 1px solid var(--line);
+    background: #F4F6FA;
+    border: 1px solid #EAEEF4;
     border-radius: 3px 9px 9px 9px;
     padding: 5px 8px;
     font-size: 11.8px;
@@ -675,6 +676,79 @@ export const EDITORIAL_BASE_CSS = `
     flex-shrink: 0;
   }
   .link-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .digest-card {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-top: 2.5px solid var(--accent);
+    border-radius: 13px;
+    padding: 11px 13px 10px;
+  }
+  .digest-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 6px;
+  }
+  .digest-title {
+    font-size: 12.5px;
+    font-weight: 800;
+    color: var(--accent);
+    letter-spacing: 0.03em;
+  }
+  .digest-count {
+    font-size: 10px;
+    color: var(--muted);
+    background: var(--accent-soft);
+    border-radius: 999px;
+    padding: 1px 7px;
+    font-weight: 700;
+  }
+  .digest-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 7px 0;
+    border-top: 1px dashed var(--line);
+  }
+  .digest-row:first-of-type { border-top: none; padding-top: 2px; }
+  .digest-body { flex: 1; min-width: 0; }
+  .digest-meta {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    margin-bottom: 2px;
+    flex-wrap: wrap;
+  }
+  .digest-time {
+    font-size: 9.5px;
+    font-weight: 700;
+    color: var(--t-accent, var(--accent));
+    background: var(--t-soft, var(--accent-soft));
+    border-radius: 4px;
+    padding: 0.5px 5px;
+    flex-shrink: 0;
+  }
+  .digest-item-title {
+    font-size: 12.2px;
+    font-weight: 700;
+    color: var(--ink);
+    line-height: 1.35;
+  }
+  .digest-text {
+    font-size: 11.7px;
+    color: #384355;
+    line-height: 1.5;
+    word-break: break-word;
+  }
+  .digest-thumb {
+    width: 52px;
+    height: 52px;
+    border-radius: 8px;
+    object-fit: cover;
+    border: 1px solid var(--line);
+    flex-shrink: 0;
+    background: var(--quote-bg);
+  }
   .misc-card {
     background: var(--card);
     border: 1px solid var(--line);
@@ -870,10 +944,10 @@ export function renderProseWithInlineAvatars(
     }
     const whole = m[0]
     const name = m[1]
-    const prefix = whole.startsWith('@') ? '@' : ''
+    const label = whole.startsWith('@') ? `@${name}` : name
     const uri = uriByName.get(name)!
     parts.push(
-      `${prefix}<span class="inline-person"><img class="inline-ava" src="${escapeHtml(uri)}" alt="" /><span>${escapeHtml(name)}</span></span>`,
+      `<span class="inline-person"><img class="inline-ava" src="${escapeHtml(uri)}" alt="" /><span>${escapeHtml(label)}</span></span>`,
     )
     lastIdx = m.index + whole.length
   }
@@ -1021,19 +1095,13 @@ function renderQuoteGroupHtml(
     const sp = merged[0]
     const hm = formatTimeHm(sp.timestamp, vm.tzOffsetMinutes)
     const react = sp.reactionSum > 0 ? `<span class="react-badge">赞 ${sp.reactionSum}</span>` : ''
-    const paras = sp.texts
-      .map((t) => `<div class="quote-ed-text">${renderProseWithInlineAvatars(t, vm, mediaMap)}</div>`)
+    const attrHtml = `<span class="quote-ed-attr">${react}${renderAvatar(sp.avatarSha256, sp.senderName, mediaMap, 'inline-ava', 'stack-ava-fb')}<span class="quote-author">${escapeHtml(sp.senderName)}</span><span>${escapeHtml(hm)}</span></span>`
+    const headLines = sp.texts
+      .slice(0, -1)
+      .map((t) => `<div class="quote-ed-line">${renderProseWithInlineAvatars(t, vm, mediaMap)}</div>`)
       .join('')
-    return `<div class="quote-editorial">
-      <span class="quote-mark">“</span>
-      ${paras}
-      <div class="quote-ed-attr">
-        ${react}
-        ${renderAvatar(sp.avatarSha256, sp.senderName, mediaMap, 'inline-ava', 'stack-ava-fb')}
-        <span class="quote-author">${escapeHtml(sp.senderName)}</span>
-        <span>${escapeHtml(hm)}</span>
-      </div>
-    </div>`
+    const lastText = sp.texts[sp.texts.length - 1]
+    return `<div class="quote-editorial">${headLines}<div class="quote-ed-flow">${attrHtml}<span>${renderProseWithInlineAvatars(lastText, vm, mediaMap)}</span></div></div>`
   }
 
   // Multi-speaker mini dialogue bubbles with subtle alternating tint
@@ -1135,9 +1203,9 @@ export function renderTopicCardHtml(
     )
     .slice(0, 2)
 
-  const isBriefSplit = tier === 'brief' && thumbItems.length === 1
+  const isCompactSplit = (tier === 'compact' || tier === 'brief') && thumbItems.length === 1
   const summaryHtml = renderSummaryBodyHtml(topic, vm, mediaMap)
-  const bodyHtml = isBriefSplit
+  const bodyHtml = isCompactSplit
     ? `<div class="brief-split">${summaryHtml}<img class="brief-thumb" src="${escapeHtml(thumbItems[0].uri)}" alt="${escapeHtml(thumbItems[0].media.visionSummary ?? '')}" /></div>`
     : `${summaryHtml}${
         thumbItems.length > 0
@@ -1150,9 +1218,10 @@ export function renderTopicCardHtml(
           : ''
       }`
 
+  const visibleQuotes = tier === 'compact' ? topic.quotes.slice(0, 1) : topic.quotes
   const quotesHtml =
-    topic.quotes.length > 0
-      ? `<div class="quote-list">${topic.quotes
+    visibleQuotes.length > 0
+      ? `<div class="quote-list">${visibleQuotes
           .map((group) => renderQuoteGroupHtml(group, vm, mediaMap))
           .join('')}</div>`
       : ''
@@ -1179,12 +1248,15 @@ export function renderTopicCardHtml(
           .join('')}</div>`
       : ''
 
-  const eyebrowTags = topic.tags.slice(0, interactive ? 6 : 2)
   const eyebrowHtml = `<div class="eyebrow-row">${
     tier === 'hero' ? '<span class="hero-badge">热议焦点</span>' : ''
-  }<span class="cat-pill">${escapeHtml(theme.label)}</span>${eyebrowTags
-    .map((tag) => `<span class="mini-tag">#${escapeHtml(tag)}</span>`)
-    .join('')}</div>`
+  }<span class="cat-pill">${escapeHtml(theme.label)}</span></div>`
+
+  const visibleTags = topic.tags.slice(0, interactive ? 6 : 3)
+  const tagsHtml =
+    visibleTags.length > 0
+      ? `<div class="tag-row">${visibleTags.map((tag) => `<span class="mini-tag">#${escapeHtml(tag)}</span>`).join('')}</div>`
+      : ''
 
   const anchorHtml =
     interactive && topic.anchors.length > 0
@@ -1208,9 +1280,61 @@ export function renderTopicCardHtml(
       ${bodyHtml}
       ${quotesHtml}
       ${linksHtml}
+      ${tagsHtml}
       ${anchorHtml}
     </article>
   `
+}
+
+export function renderBriefDigestCardHtml(
+  briefTopics: ReportTopicModel[],
+  vm: ReportViewModel,
+  mediaMap: MediaDataUriMap,
+  interactive = false,
+): string {
+  if (briefTopics.length === 0) return ''
+  const rows = briefTopics
+    .map((t) => {
+      const cat: TopicCategory = t.category ?? 'other'
+      const theme = CATEGORY_THEME[cat] ?? CATEGORY_THEME.other
+      const styleVar = `--t-accent:${theme.accent};--t-soft:${theme.soft};`
+      const hm = formatTimeHm(t.startTs, vm.tzOffsetMinutes)
+      const lead = t.participants?.[0]
+      const ava = lead
+        ? renderAvatar(lead.avatarSha256, lead.name, mediaMap, 'inline-ava', 'stack-ava-fb')
+        : ''
+      const thumbItem = t.media
+        .map((m) => mediaMap[m.sha256])
+        .find((u): u is string => Boolean(u && u.startsWith('data:image/')))
+      const thumbHtml = thumbItem
+        ? `<img class="digest-thumb" src="${escapeHtml(thumbItem)}" alt="" />`
+        : ''
+      const tags = t.tags.slice(0, interactive ? 4 : 2)
+      const tagsHtml =
+        tags.length > 0
+          ? `<div class="tag-row" style="margin-top:4px;">${tags.map((tg) => `<span class="mini-tag">#${escapeHtml(tg)}</span>`).join('')}</div>`
+          : ''
+      return `<div class="digest-row" style="${styleVar}">
+        <div class="digest-body">
+          <div class="digest-meta">
+            <span class="digest-time">${escapeHtml(hm)}</span>
+            ${ava}
+            <span class="digest-item-title">${escapeHtml(t.title)}</span>
+          </div>
+          <div class="digest-text">${renderProseWithInlineAvatars(t.summary, vm, mediaMap)}</div>
+          ${tagsHtml}
+        </div>
+        ${thumbHtml}
+      </div>`
+    })
+    .join('')
+  return `<section class="digest-card">
+    <div class="digest-header">
+      <span class="digest-title">今日插曲速览</span>
+      <span class="digest-count">${briefTopics.length} 则</span>
+    </div>
+    ${rows}
+  </section>`
 }
 
 export function renderMiscCardHtml(vm: ReportViewModel, mediaMap: MediaDataUriMap = {}): string {
@@ -1243,16 +1367,26 @@ export function renderCardSlotsHtml(
   interactive = false,
 ): string[] {
   const slots: string[] = []
+  const rawMain = vm.topics.filter((t) => t.tier !== 'brief')
+  const mainTopics = rawMain.length > 0 ? rawMain : vm.topics
+  const briefTopics = rawMain.length > 0 ? vm.topics.filter((t) => t.tier === 'brief') : []
+
   let lastPhase = ''
-  for (const topic of vm.topics) {
+  mainTopics.forEach((topic, idx) => {
     const phase = getDayPhase(topic.startTs, vm.tzOffsetMinutes)
     const divider =
-      phase.key !== lastPhase && vm.topics.length >= 3
+      phase.key !== lastPhase && mainTopics.length >= 3
         ? `<div class="phase-divider">${escapeHtml(phase.label)}</div>`
         : ''
     lastPhase = phase.key
+    const renumbered: ReportTopicModel = { ...topic, index: idx + 1 }
     slots.push(
-      `<div class="card-slot" data-role="card">${divider}${renderTopicCardHtml(topic, vm, mediaMap, interactive)}</div>`,
+      `<div class="card-slot" data-role="card">${divider}${renderTopicCardHtml(renumbered, vm, mediaMap, interactive)}</div>`,
+    )
+  })
+  if (briefTopics.length > 0) {
+    slots.push(
+      `<div class="card-slot" data-role="card">${renderBriefDigestCardHtml(briefTopics, vm, mediaMap, interactive)}</div>`,
     )
   }
   if (vm.misc.length > 0) {

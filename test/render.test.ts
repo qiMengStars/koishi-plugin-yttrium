@@ -123,10 +123,40 @@ describe('Renderer & HTML export', () => {
     expect(html).toContain('&lt;Eve&gt;')
     expect(html).not.toContain('<Eve>')
     expect(html).toContain('avatar-stack')
-    // Consecutive quote lines from same speaker merge under single attribution
+    // Consecutive quote lines from same speaker merge under inline right-floated attribution (no orphaned quote-mark)
     expect(html).toContain('quote-editorial')
+    expect(html).toContain('quote-ed-flow')
+    expect(html).not.toContain('quote-mark')
     expect(html).toContain('赞 3')
     expect(html).toContain('第 1/2 页')
+    expect(html).toContain('#测试标签')
+
+    // @Mention keeps '@' inside the colored inline-person pill
+    vm.topics[0].summary = '请 @Alice 检查一下'
+    const mentionHtml = buildPageHtml(vm, mediaMap, [0], 1, 1)
+    expect(mentionHtml).toContain('<span>@Alice</span>')
+
+    // Brief topics collapse into one 今日插曲速览 card alongside compact/hero cards
+    vm.topics.push({
+      ...vm.topics[0],
+      index: 2,
+      tier: 'compact',
+      title: '中间态小卡',
+      tags: ['中卡标签'],
+    })
+    vm.topics.push({
+      ...vm.topics[0],
+      index: 3,
+      tier: 'brief',
+      title: '晚间小插曲',
+      summary: '一句话记录短插曲。',
+      tags: ['插曲'],
+    })
+    const multiHtml = buildPageHtml(vm, mediaMap, [0, 1, 2], 1, 1)
+    expect(multiHtml).toContain('tier-compact')
+    expect(multiHtml).toContain('今日插曲速览')
+    expect(multiHtml).toContain('晚间小插曲')
+    expect(multiHtml).toContain('#插曲')
   })
 
   it('escapes HTML, enforces Noto Sans font only, and drops javascript: links', () => {
