@@ -147,6 +147,22 @@ describe('Renderer & HTML export', () => {
     expect(mentionHtml).toContain('tl-time')
     // Single-speaker quote places floated attribution AFTER text span for true bottom-right anchoring
     expect(mentionHtml.indexOf('第二句')).toBeLessThan(mentionHtml.indexOf('class="quote-ed-attr"'))
+    // Inline person pills center vertically (fixes @mention sitting lower than surrounding text) and lift inside quotes
+    expect(mentionHtml).toContain('vertical-align: middle;')
+    expect(mentionHtml).not.toContain('vertical-align: -2px;')
+    expect(mentionHtml).toContain('.quote-editorial .inline-person')
+    expect(mentionHtml).toContain('.dlg-bubble .inline-person')
+
+    // Multi-speaker dialogue quotes use calm neutral bubbles with subtle left color edge instead of nested pastel fill
+    vm.topics[0].quotes.push({
+      lines: [
+        { msgSeq: 16, userId: 'u1', senderName: 'Alice', avatarSha256: 'ava_alice', timestamp: 1_700_010_900_000, text: '先这样', reactionCount: 0 },
+        { msgSeq: 17, userId: 'u2', senderName: 'Bob', avatarSha256: null, timestamp: 1_700_010_910_000, text: '同意', reactionCount: 0 },
+      ],
+    })
+    const dlgHtml = buildPageHtml(vm, mediaMap, [0], 1, 1)
+    expect(dlgHtml).toContain('<div class="dlg-bubble" style="border-left:2.5px solid ')
+    expect(dlgHtml).not.toContain('border-color:transparent;')
 
     // Titleless generic links are hidden in static PNG mode, leaked [图id:...] is stripped, and image provenance badge renders
     vm.topics[0].summary = '请看这张截图 [图id:2f86073e]'

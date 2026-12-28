@@ -10,12 +10,12 @@ import { escapeHtml, sanitizeHttpUrl } from '../utils/sanitize'
 import { formatTimeHm } from '../summary/preprocess'
 
 const CATEGORY_THEME: Record<TopicCategory, { accent: string; soft: string; label: string }> = {
-  tech: { accent: '#3B5B7C', soft: '#EDF3F8', label: '技术工具' },
-  game: { accent: '#446E5D', soft: '#ECF4F0', label: '游戏攻略' },
-  fun: { accent: '#9A6048', soft: '#F8F0EC', label: '整活二创' },
-  mood: { accent: '#6B5B80', soft: '#F2EFF7', label: '深夜闲谈' },
-  life: { accent: '#7F694B', soft: '#F6F2EB', label: '日常吃喝' },
-  other: { accent: '#4F6276', soft: '#EFF3F7', label: '群聊话题' },
+  tech: { accent: '#3B5B7C', soft: '#F1F5FA', label: '技术工具' },
+  game: { accent: '#446E5D', soft: '#F0F6F3', label: '游戏攻略' },
+  fun: { accent: '#9A6048', soft: '#FAF3F0', label: '整活二创' },
+  mood: { accent: '#6B5B80', soft: '#F5F2F9', label: '深夜闲谈' },
+  life: { accent: '#7F694B', soft: '#F8F5EF', label: '日常吃喝' },
+  other: { accent: '#4F6276', soft: '#F2F5F8', label: '群聊话题' },
 }
 
 export const EDITORIAL_BASE_CSS = `
@@ -550,7 +550,9 @@ export const EDITORIAL_BASE_CSS = `
     border-radius: 999px;
     padding: 0 5.5px 0 2px;
     margin: 0 1px;
-    vertical-align: -2px;
+    vertical-align: middle;
+    position: relative;
+    top: -0.75px;
     font-size: 11.4px;
     font-weight: 600;
     color: var(--p-ink, var(--t-accent, var(--accent)));
@@ -571,20 +573,29 @@ export const EDITORIAL_BASE_CSS = `
     display: block;
     flex-shrink: 0;
   }
+  .quote-editorial .inline-person,
+  .dlg-bubble .inline-person {
+    font-size: 11px;
+    line-height: 1.32;
+    background: rgba(255, 255, 255, 0.88);
+    box-shadow: inset 0 0 0 0.75px rgba(28, 35, 49, 0.08);
+  }
   .inline-file {
     display: inline-flex;
     align-items: center;
     gap: 3px;
-    background: #F4F1EA;
-    border: 1px solid #E3DCCF;
-    color: #5C492B;
+    background: #F8F6F2;
+    border: 1px solid #EAE4DA;
+    color: #5F4F35;
     border-radius: 5px;
     padding: 0 5px;
     margin: 0 1px;
     font-size: 11.1px;
     font-weight: 600;
     line-height: 1.35;
-    vertical-align: 0;
+    vertical-align: middle;
+    position: relative;
+    top: -0.5px;
     white-space: nowrap;
   }
   .inline-file-dot {
@@ -596,21 +607,24 @@ export const EDITORIAL_BASE_CSS = `
   }
   .inline-cmd {
     display: inline-block;
-    background: #F2EFF7;
-    border: 1px solid #DDD6EA;
-    color: #574478;
+    background: #F7F5FA;
+    border: 1px solid #E7E1F0;
+    color: #5A4974;
     border-radius: 5px;
     padding: 0 4.5px;
     margin: 0 1px;
     font-size: 11px;
     font-weight: 600;
     line-height: 1.35;
+    vertical-align: middle;
+    position: relative;
+    top: -0.5px;
     white-space: nowrap;
   }
   .inline-time {
     display: inline-block;
-    background: #EEF2F7;
-    color: #46586D;
+    background: #F1F4F8;
+    color: #4E6074;
     border-radius: 4px;
     padding: 0 4px;
     margin-right: 2px;
@@ -690,10 +704,6 @@ export const EDITORIAL_BASE_CSS = `
     gap: 7px;
     align-items: flex-start;
   }
-  .dlg-turn.alt .dlg-bubble {
-    background: var(--t-soft, #EDF3F8);
-    border-color: transparent;
-  }
   .quote-avatar {
     width: 22px;
     height: 22px;
@@ -720,7 +730,7 @@ export const EDITORIAL_BASE_CSS = `
   .dlg-bubble {
     min-width: 0;
     flex: 1;
-    background: #F4F6FA;
+    background: #F7F8FB;
     border: 1px solid #EAEEF4;
     border-radius: 3px 9px 9px 9px;
     padding: 5px 8px;
@@ -1011,14 +1021,14 @@ function escapeRegExp(s: string): string {
 }
 
 const PERSON_PALETTES: Array<{ bg: string; ink: string }> = [
-  { bg: '#EBF2F9', ink: '#2F557A' }, // slate blue
-  { bg: '#EAF4EE', ink: '#33664D' }, // sage green
-  { bg: '#F2EEF8', ink: '#5A4578' }, // soft lavender
-  { bg: '#F9EFEA', ink: '#8C4E35' }, // warm terracotta
-  { bg: '#F7F1E4', ink: '#7A5B2A' }, // ochre sand
-  { bg: '#F8ECF1', ink: '#85425E' }, // dusty rose
-  { bg: '#E8F4F5', ink: '#2A6368' }, // calm teal
-  { bg: '#ECEFFA', ink: '#3E4C80' }, // muted indigo
+  { bg: '#F2F6FA', ink: '#35526E' }, // slate blue
+  { bg: '#F1F7F4', ink: '#355E4A' }, // sage green
+  { bg: '#F6F3FA', ink: '#574670' }, // soft lavender
+  { bg: '#FAF4F1', ink: '#7D4D38' }, // warm terracotta
+  { bg: '#F9F6EE', ink: '#705730' }, // ochre sand
+  { bg: '#FAF2F5', ink: '#78445A' }, // dusty rose
+  { bg: '#F1F7F8', ink: '#2F5B60' }, // calm teal
+  { bg: '#F3F4FA', ink: '#424E78' }, // muted indigo
 ]
 
 export function getPersonPalette(name: string): { bg: string; ink: string } {
@@ -1287,7 +1297,7 @@ function renderQuoteGroupHtml(
         .join('')
       return `<div class="dlg-turn">
         ${renderAvatar(sp.avatarSha256, sp.senderName, mediaMap, 'quote-avatar', 'quote-avatar-fallback')}
-        <div class="dlg-bubble" style="background:${pal.bg};border-color:transparent;">
+        <div class="dlg-bubble" style="border-left:2.5px solid ${pal.ink}4D;">
           <div class="quote-meta"><span class="quote-author" style="color:${pal.ink}">${escapeHtml(sp.senderName)}</span><span>${escapeHtml(hm)}</span>${react}</div>
           ${bodyLines}
         </div>
