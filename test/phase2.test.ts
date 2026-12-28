@@ -12,7 +12,7 @@ import { ArtifactStore } from '../src/storage/artifacts'
 import { uploadImagesToGroupAlbum } from '../src/delivery/onebot-album'
 import { CatchupService } from '../src/summary/catchup'
 import { FollowupService } from '../src/summary/followup'
-import { computeStaggeredSlots, SummaryScheduler } from '../src/scheduler/cron'
+import { computeStaggeredSlots, resolveScheduledWindow, SummaryScheduler } from '../src/scheduler/cron'
 import { resolveGuildTarget } from '../src/utils/guild-resolver'
 import { parseTimeWindow } from '../src/utils/time-window'
 import {
@@ -411,6 +411,44 @@ describe('Phase 2 modules', () => {
     })
     await lateScheduler.tick(t + 4 * 60_000)
     expect(ranLate).toEqual(['g2'])
+  })
+
+  it('resolves deterministic scheduled windows across midnight and deduplicates daily reports', () => {
+    // 2026-12-29 00:10 +08:00 -> summarizes full 2026-12-28
+    const nowMorning = Date.UTC(2026, 11, 28, 16, 10, 0)
+    const morningWin = resolveScheduledWindow('00:10', '2026-12-29', nowMorning, 480)
+    expect(morningWin.label).toBe('2026-12-28')
+    expect(morningWin.to - morningWin.from).toBe(86_400_000 - 1)
+
+    // 23:50 slot running late at 2026-12-29 00:05 +08:00 -> still targets 2026-12-28 full day
+    const nowAfterMidnight = Date.UTC(2026, 11, 28, 16, 5, 0)
+    const lateEveningWin = resolveScheduledWindow('23:50', '2026-12-28', nowAfterMidnight, 480)
+    expect(lateEveningWin.label).toBe('2026-12-28')
+    expect(lateEveningWin.to - lateEveningWin.from).toBe(86_400_000 - 1)
+
+    // DB-backed idempotency guard matches existing daily report by period_from
+    const db = new SqliteDatabase(':memory:')
+    runMigrations(db)
+    const repo = new YttriumRepository(db)
+    const vm = makeSampleVm('rpt_daily_dedup')
+    vm.reportType = 'daily'
+    vm.periodFrom = morningWin.from
+    vm.periodTo = morningWin.to
+    repo.saveReport(vm, {
+      tokenUsage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 },
+    })
+
+    const dup = repo
+      .listReports(vm.guildId, 10)
+      .find((r) => r.report_type === 'daily' && Math.abs(r.period_from - morningWin.from) < 60_000)
+    expect(dup?.id).toBe('rpt_daily_dedup')
+
+    const nextDayWin = resolveScheduledWindow('00:10', '2026-12-30', nowMorning + 86_400_000, 480)
+    const notDup = repo
+      .listReports(vm.guildId, 10)
+      .find((r) => r.report_type === 'daily' && Math.abs(r.period_from - nextDayWin.from) < 60_000)
+    expect(notDup).toBeUndefined()
+    db.close()
   })
 
   it('mounts compiled dist/index.js in a real Koishi Context and disposes cleanly', async () => {

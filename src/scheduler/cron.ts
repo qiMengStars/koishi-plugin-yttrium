@@ -1,5 +1,5 @@
 import type { ScheduleConfig } from '../types'
-import { getLocalDateKey } from '../utils/time-window'
+import { getLocalDateKey, parseTimeWindow, type TimeWindow } from '../utils/time-window'
 
 export interface ScheduledSlot {
   guildId: string
@@ -36,6 +36,25 @@ export function computeStaggeredSlots(
       minute: total % 60,
     }
   })
+}
+
+export function resolveScheduledWindow(
+  scheduleTime: string,
+  dateKey: string,
+  now: number,
+  tzOffsetMinutes: number,
+): TimeWindow {
+  const schedHour = Number.parseInt(scheduleTime.split(':')[0] ?? '23', 10)
+  const slotDay = parseTimeWindow(dateKey, now, tzOffsetMinutes)
+  if (Number.isFinite(schedHour) && schedHour < 6) {
+    const prevKey = getLocalDateKey(slotDay.from - 1, tzOffsetMinutes)
+    return parseTimeWindow(prevKey, now, tzOffsetMinutes)
+  }
+  return {
+    from: slotDay.from,
+    to: Math.min(slotDay.to, now),
+    label: slotDay.label,
+  }
 }
 
 export interface SummarySchedulerOptions {

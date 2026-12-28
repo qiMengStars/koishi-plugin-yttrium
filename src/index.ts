@@ -23,7 +23,7 @@ import {
 import { buildMergedForwardFragment } from './delivery/forward'
 import { ArtifactStore } from './storage/artifacts'
 import { ReportDispatcher, type DeliveryTarget } from './delivery/dispatcher'
-import { SummaryScheduler } from './scheduler/cron'
+import { SummaryScheduler, resolveScheduledWindow } from './scheduler/cron'
 import { mountWebArchivePanel } from './web/server'
 import { formatGuildResolveError, resolveGuildTarget } from './utils/guild-resolver'
 import { parseTimeWindow } from './utils/time-window'
@@ -747,11 +747,30 @@ export function apply(ctx: Context, config: YttriumConfig): void {
   const scheduler = new SummaryScheduler({
     config: config.schedule,
     tzOffsetMinutes: config.summary.tzOffsetMinutes,
-    onRunGuild: async (guildId, _dateKey, now) => {
-      // When scheduled early in the morning (hour < 6), summarize the previous full day
-      const schedHour = Number.parseInt(config.schedule.time.split(':')[0] ?? '23', 10)
-      const windowSpec = Number.isFinite(schedHour) && schedHour < 6 ? 'yesterday' : 'today'
-      const win = parseTimeWindow(windowSpec, now, config.summary.tzOffsetMinutes)
+    onRunGuild: async (guildId, dateKey, now) => {
+      const bot = ctx.bots.find((b) => b.platform === 'onebot' && b.status === 1)
+      if (!bot) {
+        logger.warn(`no online onebot available for scheduled delivery of ${guildId}`)
+        return
+      }
+
+      const win = resolveScheduledWindow(
+        config.schedule.time,
+        dateKey,
+        now,
+        config.summary.tzOffsetMinutes,
+      )
+
+      const existingDaily = repo
+        .listReports(guildId, 10)
+        .find((r) => r.report_type === 'daily' && Math.abs(r.period_from - win.from) < 60_000)
+      if (existingDaily) {
+        logger.info(
+          `scheduled daily report already exists for ${guildId} (${win.label}: ${existingDaily.id}), skipping`,
+        )
+        return
+      }
+
       const gen = await summaryPipeline.generate({
         guildId,
         from: win.from,
@@ -764,13 +783,21 @@ export function apply(ctx: Context, config: YttriumConfig): void {
 
       const route = config.routes[guildId]
       const targetGuildIds = route?.targetGuildIds?.length ? route.targetGuildIds : [guildId]
-      const bot = ctx.bots.find((b) => b.platform === 'onebot' && b.status === 1) ?? ctx.bots[0]
-      if (!bot) {
-        logger.warn(`no online bot available for scheduled delivery of ${guildId}`)
-        return
+
+      let archive
+      try {
+        archive = await dispatcher.renderAndArchive(gen.viewModel, { saveHtml: false })
+      } catch (err) {
+        if (err instanceof RenderError) {
+          logger.error(
+            `scheduled render failed for ${guildId} (${gen.viewModel.id}): ${err.message}`,
+            err.causeError,
+          )
+          return
+        }
+        throw err
       }
 
-      const archive = await dispatcher.renderAndArchive(gen.viewModel, { saveHtml: false })
       const delivered = await dispatcher.deliverReport({
         vm: gen.viewModel,
         pages: archive.pages,
@@ -876,7 +903,7 @@ export {
 export { ArtifactStore } from './storage/artifacts'
 export { ReportDispatcher } from './delivery/dispatcher'
 export { uploadImagesToGroupAlbum } from './delivery/onebot-album'
-export { SummaryScheduler, computeStaggeredSlots } from './scheduler/cron'
+export { SummaryScheduler, computeStaggeredSlots, resolveScheduledWindow } from './scheduler/cron'
 export { resolveGuildTarget, formatGuildResolveError } from './utils/guild-resolver'
 export { parseTimeWindow, getLocalDateKey } from './utils/time-window'
 export {
