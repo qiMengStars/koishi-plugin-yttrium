@@ -65,6 +65,8 @@ export interface GuildRouteConfig {
   albumId?: string
 }
 
+export type ScheduleWindowMode = 'auto' | 'calendar_day' | 'rolling_24h'
+
 export interface ScheduleConfig {
   enabled: boolean
   guilds: string[]
@@ -72,6 +74,7 @@ export interface ScheduleConfig {
   staggerMinutes: number
   uploadAlbum: boolean
   minMessagesOverride?: number
+  windowMode?: ScheduleWindowMode
 }
 
 export interface FollowupConfig {
@@ -156,6 +159,7 @@ export const DEFAULT_CONFIG: YttriumConfig = {
     time: '23:30',
     staggerMinutes: 3,
     uploadAlbum: false,
+    windowMode: 'auto',
   },
   followup: {
     enabled: true,

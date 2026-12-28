@@ -426,6 +426,30 @@ describe('Phase 2 modules', () => {
     expect(lateEveningWin.label).toBe('2026-12-28')
     expect(lateEveningWin.to - lateEveningWin.from).toBe(86_400_000 - 1)
 
+    // 19:00 +08:00 auto mode -> rolling 24h [2026-12-28 19:00, 2026-12-29 18:59:59.999]
+    const now1900 = Date.UTC(2026, 11, 29, 11, 0, 0)
+    const rollingAuto = resolveScheduledWindow('19:00', '2026-12-29', now1900, 480)
+    expect(rollingAuto.label).toBe('2026-12-28 19:00 ~ 2026-12-29 19:00')
+    expect(rollingAuto.from).toBe(Date.UTC(2026, 11, 28, 11, 0, 0))
+    expect(rollingAuto.to).toBe(now1900 - 1)
+    expect(rollingAuto.to - rollingAuto.from).toBe(86_400_000 - 1)
+
+    // Staggered guild running at 19:12 stays anchored to base 19:00 (deterministic dedup, zero drift)
+    const rollingStaggered = resolveScheduledWindow('19:00', '2026-12-29', now1900 + 12 * 60_000, 480)
+    expect(rollingStaggered.from).toBe(rollingAuto.from)
+    expect(rollingStaggered.to).toBe(rollingAuto.to)
+
+    // Explicit calendar_day at 19:00 -> [2026-12-29 00:00, 2026-12-29 19:00]
+    const cal1900 = resolveScheduledWindow('19:00', '2026-12-29', now1900, 480, 'calendar_day')
+    expect(cal1900.from).toBe(Date.UTC(2026, 11, 28, 16, 0, 0))
+    expect(cal1900.to).toBe(now1900)
+
+    // Explicit rolling_24h at 00:10 -> [2026-12-28 00:10, 2026-12-29 00:09:59.999]
+    const rollingMidnight = resolveScheduledWindow('00:10', '2026-12-29', nowMorning, 480, 'rolling_24h')
+    expect(rollingMidnight.from).toBe(Date.UTC(2026, 11, 27, 16, 10, 0))
+    expect(rollingMidnight.to).toBe(nowMorning - 1)
+    expect(rollingMidnight.to - rollingMidnight.from).toBe(86_400_000 - 1)
+
     // DB-backed idempotency guard matches existing daily report by period_from
     const db = new SqliteDatabase(':memory:')
     runMigrations(db)

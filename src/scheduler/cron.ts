@@ -1,4 +1,4 @@
-import type { ScheduleConfig } from '../types'
+import type { ScheduleConfig, ScheduleWindowMode } from '../types'
 import { getLocalDateKey, parseTimeWindow, type TimeWindow } from '../utils/time-window'
 
 export interface ScheduledSlot {
@@ -43,9 +43,27 @@ export function resolveScheduledWindow(
   dateKey: string,
   now: number,
   tzOffsetMinutes: number,
+  windowMode: ScheduleWindowMode = 'auto',
 ): TimeWindow {
-  const schedHour = Number.parseInt(scheduleTime.split(':')[0] ?? '23', 10)
+  const m = HM_RE.exec(scheduleTime.trim())
+  const schedHour = m ? Number(m[1]) : Number.parseInt(scheduleTime.split(':')[0] ?? '23', 10)
+  const schedMinute = m ? Number(m[2]) : 0
   const slotDay = parseTimeWindow(dateKey, now, tzOffsetMinutes)
+  const useRolling =
+    windowMode === 'rolling_24h' ||
+    (windowMode === 'auto' && Number.isFinite(schedHour) && schedHour >= 6 && schedHour < 22)
+  if (useRolling && Number.isFinite(schedHour) && Number.isFinite(schedMinute)) {
+    const slotBaseTs = slotDay.from + (schedHour * 60 + schedMinute) * 60_000
+    const from = slotBaseTs - 86_400_000
+    const to = Math.min(slotBaseTs - 1, now)
+    const startKey = getLocalDateKey(from, tzOffsetMinutes)
+    const hm = `${String(schedHour).padStart(2, '0')}:${String(schedMinute).padStart(2, '0')}`
+    return {
+      from,
+      to,
+      label: `${startKey} ${hm} ~ ${dateKey} ${hm}`,
+    }
+  }
   if (Number.isFinite(schedHour) && schedHour < 6) {
     const prevKey = getLocalDateKey(slotDay.from - 1, tzOffsetMinutes)
     return parseTimeWindow(prevKey, now, tzOffsetMinutes)

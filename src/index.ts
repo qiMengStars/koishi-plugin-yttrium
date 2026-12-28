@@ -96,10 +96,11 @@ export const Config: Schema<YttriumConfig> = Schema.object({
   schedule: Schema.object({
     enabled: Schema.boolean().default(DEFAULT_CONFIG.schedule.enabled),
     guilds: Schema.array(Schema.string()).default(DEFAULT_CONFIG.schedule.guilds),
-    time: Schema.string().default(DEFAULT_CONFIG.schedule.time).description('定时日报基准时间（HH:mm，推荐闲时 23:30 或 00:10）'),
+    time: Schema.string().default(DEFAULT_CONFIG.schedule.time).description('定时日报基准时间（HH:mm，如 19:00 或 00:10）'),
     staggerMinutes: Schema.number().min(0).max(60).default(DEFAULT_CONFIG.schedule.staggerMinutes),
     uploadAlbum: Schema.boolean().default(DEFAULT_CONFIG.schedule.uploadAlbum),
     minMessagesOverride: Schema.number().min(1),
+    windowMode: Schema.union(['auto', 'calendar_day', 'rolling_24h']).default(DEFAULT_CONFIG.schedule.windowMode ?? 'auto').description('统计时间窗：auto（06:00–21:59 用近24h滚动窗，其余用自然日）、calendar_day（自然日）、rolling_24h（前一日定时点至今24h）'),
   }),
   followup: Schema.object({
     enabled: Schema.boolean().default(DEFAULT_CONFIG.followup.enabled),
@@ -760,6 +761,7 @@ export function apply(ctx: Context, config: YttriumConfig): void {
         dateKey,
         now,
         config.summary.tzOffsetMinutes,
+        config.schedule.windowMode,
       )
 
       const existingDaily = repo
