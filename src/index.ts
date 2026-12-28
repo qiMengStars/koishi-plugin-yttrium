@@ -242,6 +242,14 @@ export function apply(ctx: Context, config: YttriumConfig): void {
     return sentIds
   }
 
+  // Parent command: yttrium (enables `/help` & `/help yttrium` discovery via Bot)
+  const rootCmd = ctx
+    .command('yttrium', '群聊总结与历史检索（Yttrium）', { authority })
+    .usage(
+      '子指令：/日报(yttrium.summary)、/补课(yttrium.catchup)、/搜群(yttrium.search)、/问群(yttrium.ask)、/历史日报(yttrium.reports)、/导出日报(yttrium.export)。发送 /help <指令名> 查看详细参数。',
+    )
+  if (config.commands.enableShortAliases) rootCmd.alias('yt')
+
   // Command: yttrium.summary
   const sumCmd = ctx
     .command('yttrium.summary [window:string]', '生成群聊话题内聚总结', { authority })

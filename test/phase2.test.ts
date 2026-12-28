@@ -512,6 +512,9 @@ describe('Phase 2 modules', () => {
     })
 
     await ctx.start()
+    const rootCmd = ctx.$commander.get('yttrium')
+    expect(rootCmd).toBeDefined()
+    expect(rootCmd?.config.authority).toBe(4)
     expect(ctx.$commander.get('yttrium.summary')).toBeDefined()
     expect(ctx.$commander.get('yttrium.catchup')).toBeDefined()
     expect(ctx.$commander.get('yttrium.reports')).toBeDefined()
