@@ -125,7 +125,7 @@ const STATIC_SUMMARY_SYSTEM_PROMPT = `你是群聊记录编辑「Yttrium（钇�
 2. 四档话题分级与全景覆盖（严禁偏科或大杂烩）：
    - 通览全天全部记录，相隔超过 2 小时且主题无关的事件必须拆开，**绝不强拼成大杂烩**。
    - 按实际体量与讨论深度标注 importance：
-     * "hero"（1–2 个）：全天最核心的大讨论，必填 2–3 条 highlights 短要点（每条 25–50 字，脉络清晰）。
+     * "hero"（1–2 个）：全天最核心的大讨论，summary 写 1 句背景引子，highlights 写 2–3 条不与 summary 重复的新信息要点（每条 25–50 字）。
      * "standard"（2–4 个）：有充分来回讨论的中等话题；若含多个 HH:mm 时间节点，请**每个节点单独一行**（用 \\n 换行，行首写 HH:mm ）。
      * "compact"（2–4 个）：值得独立展示的中小型话题（约 15–45 条），用 1–2 句精炼概括，最多 1 组引用。
      * "brief"（若干）：5–15 条的短插曲/小事件，只需 1 句精炼概括（前端自动收进「今日插曲速览」卡），确保不遗漏且版面利落。
@@ -661,6 +661,7 @@ export class SummaryPipeline {
     const linkById = new Map(usefulLinks.map((l) => [l.id, l]))
     const usedTopicUrls = new Set<string>()
 
+    const stripLeakedMediaIds = (s: string) => s.replace(/\s*\[图id:[0-9a-fA-F]{6,16}\]\s*/g, '').trim()
     const rawTopicsBuilt: ReportTopicModel[] = llmReport.topics.map((t, idx) => {
       const validAnchors = t.anchorSeqs.filter((s) => msgBySeq.has(s))
 
@@ -766,11 +767,11 @@ export class SummaryPipeline {
 
       return {
         index: idx + 1,
-        title: t.title,
-        summary: t.summary,
+        title: stripLeakedMediaIds(t.title),
+        summary: stripLeakedMediaIds(t.summary),
         tier: t.importance ?? 'standard',
         category: t.category ?? 'other',
-        highlights: t.highlights.slice(0, 3),
+        highlights: t.highlights.slice(0, 3).map(stripLeakedMediaIds).filter(Boolean),
         participants,
         heatScore,
         participantCount,

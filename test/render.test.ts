@@ -148,7 +148,8 @@ describe('Renderer & HTML export', () => {
     // Single-speaker quote places floated attribution AFTER text span for true bottom-right anchoring
     expect(mentionHtml.indexOf('第二句')).toBeLessThan(mentionHtml.indexOf('class="quote-ed-attr"'))
 
-    // Titleless generic links are hidden in static PNG mode, while image provenance badge renders
+    // Titleless generic links are hidden in static PNG mode, leaked [图id:...] is stripped, and image provenance badge renders
+    vm.topics[0].summary = '请看这张截图 [图id:2f86073e]'
     vm.topics[0].links.push({
       msgSeq: 14,
       url: 'https://b23.tv/ABC',
@@ -163,6 +164,7 @@ describe('Renderer & HTML export', () => {
     ]
     const staticHtml = buildPageHtml(vm, mediaMap, [0], 1, 1)
     expect(staticHtml).not.toContain('b23.tv')
+    expect(staticHtml).not.toContain('[图id:')
     expect(staticHtml).toContain('media-credit')
     expect(staticHtml).toContain('Alice · ')
 

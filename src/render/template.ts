@@ -522,6 +522,17 @@ export const EDITORIAL_BASE_CSS = `
     border-radius: 4px;
     font-weight: 500;
   }
+  .brief-caption {
+    width: 88px;
+    margin-top: 3px;
+    font-size: 9px;
+    line-height: 1.3;
+    color: var(--subtle);
+    text-align: center;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
   .brief-thumb {
     width: 88px;
     height: 88px;
@@ -1036,6 +1047,8 @@ export function renderProseWithInlineAvatars(
   mediaMap: MediaDataUriMap,
 ): string {
   if (!text) return ''
+  const cleaned = text.replace(/\s*\[图id:[0-9a-fA-F]{6,16}\]\s*/g, '')
+  if (!cleaned) return ''
 
   const avatars = vm.speakerAvatars ?? {}
   const candidates = Object.entries(avatars)
@@ -1071,9 +1084,9 @@ export function renderProseWithInlineAvatars(
     return `<span class="inline-person" style="--p-bg:${pal.bg};--p-ink:${pal.ink};">${atHtml}<img class="inline-ava" src="${escapeHtml(uri)}" alt="" /><span>${escapeHtml(name)}</span></span>`
   }
 
-  while ((m = re.exec(text)) !== null) {
+  while ((m = re.exec(cleaned)) !== null) {
     if (m.index > lastIdx) {
-      out.push(escapeHtml(text.slice(lastIdx, m.index)))
+      out.push(escapeHtml(cleaned.slice(lastIdx, m.index)))
     }
     const groups = m.groups ?? {}
     if (groups.person) {
@@ -1086,7 +1099,7 @@ export function renderProseWithInlineAvatars(
       out.push(`<span class="inline-cmd">${escapeHtml(groups.cmd)}</span>`)
     } else if (groups.time) {
       // Bind inline timestamp with immediately following short whitespace + next token/word so it never dangles orphaned at line end
-      const after = text.slice(m.index + groups.time.length)
+      const after = cleaned.slice(m.index + groups.time.length)
       const wsMatch = /^\s+/.exec(after)
       const nextPerson =
         candidates.length > 0 && wsMatch
@@ -1106,8 +1119,8 @@ export function renderProseWithInlineAvatars(
     }
     lastIdx = re.lastIndex
   }
-  if (lastIdx < text.length) {
-    out.push(escapeHtml(text.slice(lastIdx)))
+  if (lastIdx < cleaned.length) {
+    out.push(escapeHtml(cleaned.slice(lastIdx)))
   }
   return out.join('')
 }
@@ -1375,9 +1388,17 @@ export function renderTopicCardHtml(
     item: { media: ReportTopicModel['media'][number]; uri: string },
     imgCls: string,
   ): string => {
+    const shortSender = item.media.senderName
+      ? item.media.senderName.replace(/[（(][^）)]*[）)]/g, '').trim() || item.media.senderName
+      : ''
+    const hm = item.media.timestamp ? formatTimeHm(item.media.timestamp, vm.tzOffsetMinutes) : ''
+    if (imgCls === 'brief-thumb') {
+      const cap = hm ? `<figcaption class="brief-caption">${escapeHtml(shortSender ? `${hm} · ${shortSender}` : hm)}</figcaption>` : ''
+      return `<figure class="media-figure"><img class="${imgCls}" src="${escapeHtml(item.uri)}" alt="${escapeHtml(item.media.visionSummary ?? '')}" />${cap}</figure>`
+    }
     const creditParts: string[] = []
-    if (item.media.senderName) creditParts.push(item.media.senderName)
-    if (item.media.timestamp) creditParts.push(formatTimeHm(item.media.timestamp, vm.tzOffsetMinutes))
+    if (shortSender) creditParts.push(shortSender)
+    if (hm) creditParts.push(hm)
     const creditHtml =
       creditParts.length > 0
         ? `<span class="media-credit">${escapeHtml(creditParts.join(' · '))}</span>`
