@@ -44,15 +44,27 @@ export async function collectReportMediaDataUris(
 ): Promise<MediaDataUriMap> {
   const shaSet = new Map<string, string | null>()
   if (vm.guildAvatarSha256) shaSet.set(vm.guildAvatarSha256, null)
+  for (const sp of vm.stats.topSpeakers) {
+    if (sp.avatarSha256) shaSet.set(sp.avatarSha256, null)
+  }
+  for (const ava of Object.values(vm.speakerAvatars ?? {})) {
+    if (ava) shaSet.set(ava, null)
+  }
   for (const topic of vm.topics) {
     for (const m of topic.media) {
       shaSet.set(m.sha256, m.mime)
+    }
+    for (const p of topic.participants ?? []) {
+      if (p.avatarSha256) shaSet.set(p.avatarSha256, null)
     }
     for (const g of topic.quotes) {
       for (const l of g.lines) {
         if (l.avatarSha256) shaSet.set(l.avatarSha256, null)
       }
     }
+  }
+  for (const misc of vm.misc) {
+    if (misc.avatarSha256) shaSet.set(misc.avatarSha256, null)
   }
 
   const map: MediaDataUriMap = {}

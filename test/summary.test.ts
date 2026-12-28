@@ -4,7 +4,13 @@ import { runMigrations } from '../src/db/migrations'
 import { YttriumRepository } from '../src/db/repository'
 import { LlmClient } from '../src/llm/client'
 import { SummaryPipeline } from '../src/summary/pipeline'
-import { buildCollisionSafeNameMap, preprocessMessages } from '../src/summary/preprocess'
+import {
+  buildCollisionSafeNameMap,
+  detectRepetitiveSpamUsers,
+  isReadableCardImage,
+  preprocessMessages,
+  resolveAtMentions,
+} from '../src/summary/preprocess'
 import { DEFAULT_CONFIG, type EnrichedMessage, type IridiumServiceApi } from '../src/types'
 
 function makeMsg(seq: number, userId: string, card: string, text: string, ts: number, extra?: Partial<EnrichedMessage>): EnrichedMessage {
@@ -75,6 +81,42 @@ describe('Summary preprocessing & pipeline', () => {
     expect(pre.formattedLines.some((l) => l.seq === 2 && l.line.includes('->#1') && l.line.includes('行'))).toBe(true)
     // Pure unquoted burst run (4 msgs) is folded into a fidelity emotion density marker
     expect(pre.formattedLines.some((l) => l.line.includes('+4人集中反应(4条)'))).toBe(true)
+  })
+
+  it('detects repetitive template-spam bots, resolves @QQ mentions, and filters extreme aspect-ratio images', () => {
+    const base = Date.UTC(2026, 11, 27, 10, 0, 0)
+    const spamText = '重复自动回复模板消息测试内容，这里是固定欢迎语与重复占位文本，用于触发高频模板刷屏检测逻辑的通用示例文案'
+    const msgs: EnrichedMessage[] = [
+      makeMsg(1, '900000001', 'SpamBot', spamText + '1', base),
+      makeMsg(2, '900000001', 'SpamBot', spamText + '2', base + 1000),
+      makeMsg(3, '900000001', 'SpamBot', spamText + '3', base + 2000),
+      makeMsg(4, '900000001', 'SpamBot', spamText + '4', base + 3000),
+      makeMsg(5, '100000005', 'Alice', '@100000006 这回好了 [图片: [图片]]', base + 4000),
+      makeMsg(6, '100000006', 'Bob', '收到', base + 5000),
+    ]
+
+    const spam = detectRepetitiveSpamUsers(msgs)
+    expect(spam.has('900000001')).toBe(true)
+    expect(spam.has('100000005')).toBe(false)
+
+    const nameMap = buildCollisionSafeNameMap(msgs)
+    expect(resolveAtMentions('@100000006 这回好了 [图片: [图片]]', nameMap)).toBe('@Bob 这回好了 [图片]')
+
+    expect(isReadableCardImage(800, 800)).toBe(true)
+    expect(isReadableCardImage(1200, 800)).toBe(true)
+    expect(isReadableCardImage(500, 1200)).toBe(false) // tall text wall screenshot
+    expect(isReadableCardImage(null, null)).toBe(true)
+
+    const pre = preprocessMessages(msgs, {
+      tzOffsetMinutes: 480,
+      maxInputTokens: 32_000,
+      silenceGapMinutes: 20,
+      chunkOverlapMessages: 2,
+      maxOnDemandVisionPerReport: 6,
+    })
+    expect(pre.suppressedUsers.has('900000001')).toBe(true)
+    expect(pre.formattedLines.every((l) => !l.line.includes('SpamBot'))).toBe(true)
+    expect(pre.formattedLines.some((l) => l.line.includes('@Bob'))).toBe(true)
   })
 
   it('skips below minMessagesForSummary and degrades gracefully when on-demand vision fails', async () => {

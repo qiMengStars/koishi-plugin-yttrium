@@ -1,19 +1,35 @@
-import type { MediaDataUriMap, ReportTopicModel, ReportViewModel } from '../types'
+import type {
+  MediaDataUriMap,
+  ReportQuoteGroup,
+  ReportQuoteLine,
+  ReportTopicModel,
+  ReportViewModel,
+  TopicCategory,
+} from '../types'
 import { escapeHtml, sanitizeHttpUrl } from '../utils/sanitize'
 import { formatTimeHm } from '../summary/preprocess'
+
+const CATEGORY_THEME: Record<TopicCategory, { accent: string; soft: string; label: string }> = {
+  tech: { accent: '#3B5B7C', soft: '#EDF3F8', label: '技术工具' },
+  game: { accent: '#446E5D', soft: '#ECF4F0', label: '游戏攻略' },
+  fun: { accent: '#9A6048', soft: '#F8F0EC', label: '整活二创' },
+  mood: { accent: '#6B5B80', soft: '#F2EFF7', label: '深夜闲谈' },
+  life: { accent: '#7F694B', soft: '#F6F2EB', label: '日常吃喝' },
+  other: { accent: '#4F6276', soft: '#EFF3F7', label: '群聊话题' },
+}
 
 export const EDITORIAL_BASE_CSS = `
   * { box-sizing: border-box; margin: 0; padding: 0; }
   :root {
-    --bg: #F6F7F9;
+    --bg: #F3F5F8;
     --card: #FFFFFF;
-    --ink: #1D2430;
+    --ink: #1C2331;
     --muted: #667085;
     --subtle: #8C96A6;
-    --line: #E6E9EF;
+    --line: #E4E8EF;
     --accent: #3B5B7C;
-    --accent-soft: #EEF3F8;
-    --quote-bg: #F8FAFC;
+    --accent-soft: #EDF3F8;
+    --quote-bg: #F7F9FC;
     --chip-bg: #F1F4F8;
   }
   html, body {
@@ -21,64 +37,67 @@ export const EDITORIAL_BASE_CSS = `
     color: var(--ink);
     font-family: "Noto Sans CJK SC", "Noto Sans SC", "Source Han Sans SC", sans-serif;
     -webkit-font-smoothing: antialiased;
-    font-size: 13.5px;
-    line-height: 1.58;
+    font-size: 13px;
+    line-height: 1.56;
   }
   .page-canvas {
     width: 420px;
     background: var(--bg);
-    padding: 16px 14px 20px;
+    padding: 15px 13px 18px;
   }
   .masthead {
     background: var(--card);
     border: 1px solid var(--line);
     border-radius: 16px;
-    padding: 16px 16px 14px;
-    margin-bottom: 12px;
+    padding: 15px 15px 13px;
+    margin-bottom: 10px;
+    border-top: 3px solid var(--accent);
   }
   .masthead-top {
     display: flex;
     align-items: center;
-    gap: 11px;
-    margin-bottom: 12px;
+    gap: 10px;
+    margin-bottom: 10px;
   }
   .guild-avatar {
-    width: 42px;
-    height: 42px;
-    border-radius: 12px;
+    width: 34px;
+    height: 34px;
+    border-radius: 10px;
     object-fit: cover;
     background: var(--accent-soft);
     border: 1px solid var(--line);
     flex-shrink: 0;
   }
   .guild-avatar-fallback {
-    width: 42px;
-    height: 42px;
-    border-radius: 12px;
+    width: 34px;
+    height: 34px;
+    border-radius: 10px;
     background: var(--accent);
     color: #fff;
     font-weight: 700;
-    font-size: 16px;
+    font-size: 14px;
     display: flex;
     align-items: center;
     justify-content: center;
     flex-shrink: 0;
   }
   .masthead-meta { min-width: 0; flex: 1; }
-  .masthead-title {
-    font-size: 16px;
+  .masthead-guild {
+    font-size: 12px;
     font-weight: 700;
-    color: var(--ink);
-    line-height: 1.3;
-    word-break: break-word;
+    color: var(--muted);
+    line-height: 1.25;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .masthead-sub {
-    font-size: 11.5px;
-    color: var(--muted);
-    margin-top: 2px;
+    font-size: 10.5px;
+    color: var(--subtle);
+    margin-top: 1px;
   }
   .brand-pill {
-    font-size: 10px;
+    font-size: 9.5px;
     font-weight: 700;
     letter-spacing: 0.06em;
     color: var(--accent);
@@ -87,126 +106,425 @@ export const EDITORIAL_BASE_CSS = `
     padding: 3px 8px;
     flex-shrink: 0;
   }
+  .masthead-headline {
+    font-size: 16px;
+    font-weight: 800;
+    color: var(--ink);
+    line-height: 1.38;
+    margin-bottom: 8px;
+    word-break: break-word;
+  }
+  .overview-deck {
+    font-size: 12.2px;
+    color: #364152;
+    line-height: 1.62;
+    background: #F6F8FB;
+    border-left: 3px solid var(--accent);
+    border-radius: 0 9px 9px 0;
+    padding: 8px 10px;
+    margin-bottom: 10px;
+  }
   .metrics-row {
     display: flex;
-    gap: 8px;
-    margin-bottom: 10px;
+    gap: 7px;
+    margin-bottom: 9px;
   }
   .metric-box {
     flex: 1;
     background: var(--quote-bg);
     border: 1px solid var(--line);
-    border-radius: 10px;
-    padding: 6px 8px;
+    border-radius: 9px;
+    padding: 5px 6px;
     text-align: center;
   }
   .metric-val {
-    font-size: 15px;
-    font-weight: 700;
+    font-size: 14.5px;
+    font-weight: 800;
     color: var(--accent);
-    line-height: 1.25;
+    line-height: 1.2;
   }
   .metric-lbl {
-    font-size: 10.5px;
+    font-size: 10px;
     color: var(--muted);
   }
   .sparkline-wrap {
-    margin: 8px 0 10px;
+    margin: 6px 0 9px;
     padding: 8px 10px 6px;
     background: var(--quote-bg);
+    border: 1px solid var(--line);
     border-radius: 10px;
+  }
+  .sparkline-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 10px;
+    color: var(--muted);
+    margin-bottom: 5px;
+  }
+  .sparkline-peak {
+    color: var(--accent);
+    font-weight: 700;
+    background: var(--accent-soft);
+    border-radius: 999px;
+    padding: 1px 6px;
   }
   .sparkline-bars {
     display: flex;
     align-items: flex-end;
     gap: 3px;
-    height: 28px;
+    height: 36px;
   }
   .spark-bar {
     flex: 1;
-    background: #C5D2DF;
+    background: #CFD9E4;
     border-radius: 2px 2px 0 0;
-    min-height: 2px;
+    min-height: 3px;
   }
   .spark-bar.peak { background: var(--accent); }
   .sparkline-axis {
     display: flex;
     justify-content: space-between;
-    font-size: 9.5px;
+    font-size: 9px;
     color: var(--subtle);
     margin-top: 4px;
   }
-  .overview-text {
-    font-size: 12.5px;
-    color: #364152;
-    line-height: 1.6;
+  .speakers-strip {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    padding-top: 8px;
     border-top: 1px dashed var(--line);
-    padding-top: 10px;
+  }
+  .speakers-title {
+    font-size: 10px;
+    font-weight: 700;
+    color: var(--muted);
+    letter-spacing: 0.03em;
+  }
+  .speaker-row {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 11px;
+  }
+  .speaker-ava {
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    object-fit: cover;
+    border: 1px solid var(--line);
+    flex-shrink: 0;
+  }
+  .speaker-ava-fallback {
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-size: 9.5px;
+    font-weight: 700;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+  .speaker-name {
+    width: 88px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--ink);
+    font-weight: 600;
+    flex-shrink: 0;
+  }
+  .speaker-track {
+    flex: 1;
+    height: 6px;
+    background: #EAEEF3;
+    border-radius: 999px;
+    overflow: hidden;
+  }
+  .speaker-fill {
+    height: 100%;
+    background: var(--accent);
+    border-radius: 999px;
+    opacity: 0.78;
+  }
+  .speaker-count {
+    width: 28px;
+    text-align: right;
+    font-size: 10.5px;
+    color: var(--muted);
+    font-weight: 700;
+    flex-shrink: 0;
   }
   .cont-header {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 0 4px 10px;
+    padding: 0 4px 8px;
     margin-bottom: 10px;
     border-bottom: 1px solid var(--line);
-    font-size: 11.5px;
+    font-size: 11px;
     color: var(--muted);
   }
   .cont-header strong {
     color: var(--ink);
     font-weight: 700;
+    max-width: 250px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .card-slot { margin-bottom: 10px; }
+  .phase-divider {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 2px 2px 8px;
+    font-size: 10px;
+    font-weight: 700;
+    color: var(--muted);
+    letter-spacing: 0.04em;
+  }
+  .phase-divider::before,
+  .phase-divider::after {
+    content: "";
+    flex: 1;
+    height: 1px;
+    background: #D9DFE8;
   }
   .topic-card {
     background: var(--card);
     border: 1px solid var(--line);
-    border-radius: 14px;
-    padding: 14px 14px 13px;
-    margin-bottom: 11px;
+    border-top: 2.5px solid var(--t-accent, var(--accent));
+    border-radius: 13px;
+    padding: 12px 13px 11px;
+  }
+  .topic-card.tier-hero {
+    border-top-width: 3.5px;
+    background: linear-gradient(180deg, var(--t-soft, #EDF3F8) 0%, #FFFFFF 46px);
+    padding: 13px 14px 12px;
+  }
+  .topic-card.tier-brief {
+    padding: 10px 12px 10px;
+    border-top-width: 2px;
+    background: #FCFDFE;
+  }
+  .eyebrow-row {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex-wrap: wrap;
+    margin-bottom: 5px;
+  }
+  .hero-badge {
+    font-size: 9.5px;
+    font-weight: 800;
+    color: #fff;
+    background: var(--t-accent, var(--accent));
+    border-radius: 5px;
+    padding: 1px 6px;
+    letter-spacing: 0.04em;
+  }
+  .cat-pill {
+    font-size: 9.5px;
+    font-weight: 700;
+    color: var(--t-accent, var(--accent));
+    background: var(--t-soft, var(--accent-soft));
+    border-radius: 5px;
+    padding: 1px 6px;
+  }
+  .mini-tag {
+    font-size: 9.5px;
+    color: var(--muted);
+    background: #F3F5F8;
+    border-radius: 5px;
+    padding: 1px 5px;
   }
   .topic-head {
     display: flex;
     align-items: flex-start;
-    gap: 8px;
-    margin-bottom: 7px;
+    gap: 7px;
+    margin-bottom: 6px;
   }
   .topic-num {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    min-width: 21px;
-    height: 21px;
+    min-width: 20px;
+    height: 20px;
     padding: 0 5px;
-    border-radius: 7px;
-    background: var(--accent);
+    border-radius: 6px;
+    background: var(--t-accent, var(--accent));
     color: #fff;
-    font-size: 11px;
+    font-size: 10.5px;
     font-weight: 700;
     margin-top: 1px;
     flex-shrink: 0;
   }
   .topic-title {
-    font-size: 14.5px;
+    font-size: 14px;
     font-weight: 700;
     color: var(--ink);
     line-height: 1.35;
     word-break: break-word;
   }
-  .topic-meta {
-    font-size: 11px;
+  .tier-hero .topic-title { font-size: 15px; font-weight: 800; }
+  .tier-brief .topic-title { font-size: 13.2px; }
+  .topic-meta-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    margin: 0 0 8px 0;
+    padding-bottom: 6px;
+    border-bottom: 1px dashed var(--line);
+  }
+  .meta-left {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+  .avatar-stack {
+    display: flex;
+    align-items: center;
+    flex-shrink: 0;
+  }
+  .stack-ava, .stack-ava-fb {
+    width: 19px;
+    height: 19px;
+    border-radius: 50%;
+    border: 1.5px solid #fff;
+    object-fit: cover;
+    margin-left: -6px;
+    background: #DCE4EE;
+    box-shadow: 0 0 0 0.5px rgba(0,0,0,0.06);
+  }
+  .stack-ava:first-child, .stack-ava-fb:first-child { margin-left: 0; }
+  .stack-ava-fb {
+    color: var(--t-accent, var(--accent));
+    font-size: 9px;
+    font-weight: 700;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .topic-meta-text {
+    font-size: 10.5px;
     color: var(--subtle);
-    margin: 0 0 8px 29px;
+    white-space: nowrap;
+  }
+  .topic-heat-pill {
+    font-size: 10px;
+    font-weight: 700;
+    color: var(--t-accent, var(--accent));
+    background: var(--t-soft, var(--accent-soft));
+    border-radius: 999px;
+    padding: 1px 7px;
+    flex-shrink: 0;
   }
   .topic-summary {
-    font-size: 13px;
-    color: #2C3545;
-    line-height: 1.64;
+    font-size: 12.6px;
+    color: #2B3444;
+    line-height: 1.62;
     word-break: break-word;
+  }
+  .highlight-list {
+    list-style: none;
+    margin-top: 7px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .highlight-item {
+    display: flex;
+    align-items: flex-start;
+    gap: 6px;
+    font-size: 12.3px;
+    color: #263041;
+    line-height: 1.52;
+    background: #F8FAFC;
+    border-radius: 8px;
+    padding: 6px 8px;
+  }
+  .highlight-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--t-accent, var(--accent));
+    margin-top: 6px;
+    flex-shrink: 0;
+  }
+  .mini-timeline {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    border-left: 2px solid var(--t-soft, #DCE5EE);
+    margin-left: 4px;
+    padding-left: 10px;
+  }
+  .tl-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 7px;
+    font-size: 12.3px;
+    line-height: 1.54;
+    color: #2C3545;
+  }
+  .tl-time {
+    font-size: 10px;
+    font-weight: 700;
+    color: var(--t-accent, var(--accent));
+    background: var(--t-soft, var(--accent-soft));
+    border-radius: 4px;
+    padding: 1px 5px;
+    margin-top: 2px;
+    flex-shrink: 0;
+  }
+  .brief-split {
+    display: flex;
+    gap: 10px;
+    align-items: flex-start;
+  }
+  .brief-split .topic-summary { flex: 1; min-width: 0; font-size: 12.2px; }
+  .brief-thumb {
+    width: 86px;
+    height: 86px;
+    border-radius: 9px;
+    object-fit: cover;
+    border: 1px solid var(--line);
+    flex-shrink: 0;
+    background: var(--quote-bg);
+  }
+  .inline-person {
+    display: inline-flex;
+    align-items: center;
+    gap: 2.5px;
+    background: var(--t-soft, #F1F4F8);
+    border-radius: 999px;
+    padding: 0 5px 0 1.5px;
+    margin: 0 1px;
+    vertical-align: -2px;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--t-accent, var(--accent));
+    line-height: 1.35;
+  }
+  .inline-ava {
+    width: 13px;
+    height: 13px;
+    border-radius: 50%;
+    object-fit: cover;
+    display: block;
+    flex-shrink: 0;
   }
   .media-grid {
     display: grid;
     gap: 6px;
-    margin-top: 10px;
+    margin-top: 9px;
   }
   .media-grid.cols-1 { grid-template-columns: 1fr; }
   .media-grid.cols-2 { grid-template-columns: 1fr 1fr; }
@@ -219,26 +537,62 @@ export const EDITORIAL_BASE_CSS = `
     display: block;
     background: var(--quote-bg);
   }
+  .media-grid.cols-1 .media-thumb { max-height: 240px; }
   .quote-list {
-    margin-top: 10px;
+    margin-top: 9px;
     display: flex;
     flex-direction: column;
     gap: 7px;
   }
-  .quote-group {
+  .quote-editorial {
+    position: relative;
     background: var(--quote-bg);
-    border-left: 3px solid var(--accent);
-    border-radius: 0 9px 9px 0;
-    padding: 8px 10px;
+    border-left: 3px solid var(--t-accent, var(--accent));
+    border-radius: 0 10px 10px 0;
+    padding: 8px 11px 7px 14px;
+  }
+  .quote-mark {
+    position: absolute;
+    left: 5px;
+    top: 2px;
+    font-size: 20px;
+    line-height: 1;
+    color: var(--t-accent, var(--accent));
+    opacity: 0.25;
+    font-weight: 800;
+  }
+  .quote-ed-text {
+    font-size: 12px;
+    color: #2E3747;
+    line-height: 1.54;
+    padding-left: 6px;
+    word-break: break-word;
+  }
+  .quote-ed-text + .quote-ed-text { margin-top: 3px; }
+  .quote-ed-attr {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 5px;
+    margin-top: 5px;
+    font-size: 10.5px;
+    color: var(--subtle);
+  }
+  .quote-dialogue {
+    background: #F8FAFC;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 8px 9px;
     display: flex;
     flex-direction: column;
     gap: 6px;
   }
-  .quote-line {
+  .dlg-turn {
     display: flex;
     gap: 7px;
     align-items: flex-start;
   }
+  .dlg-turn.alt .dlg-bubble { background: var(--t-soft, #EDF3F8); }
   .quote-avatar {
     width: 22px;
     height: 22px;
@@ -253,7 +607,7 @@ export const EDITORIAL_BASE_CSS = `
     height: 22px;
     border-radius: 50%;
     background: #D7E1EC;
-    color: var(--accent);
+    color: var(--t-accent, var(--accent));
     font-size: 10px;
     font-weight: 700;
     display: flex;
@@ -262,47 +616,58 @@ export const EDITORIAL_BASE_CSS = `
     flex-shrink: 0;
     margin-top: 1px;
   }
-  .quote-body { min-width: 0; flex: 1; font-size: 12px; color: #344054; line-height: 1.5; }
+  .dlg-bubble {
+    min-width: 0;
+    flex: 1;
+    background: #FFFFFF;
+    border: 1px solid var(--line);
+    border-radius: 3px 9px 9px 9px;
+    padding: 5px 8px;
+    font-size: 11.8px;
+    color: #344054;
+    line-height: 1.48;
+  }
+  .dlg-line + .dlg-line { margin-top: 2px; }
   .quote-meta {
     display: flex;
     align-items: center;
-    gap: 6px;
-    font-size: 10.5px;
+    gap: 5px;
+    font-size: 10px;
     color: var(--subtle);
     margin-bottom: 1px;
   }
-  .quote-author { color: var(--accent); font-weight: 700; }
+  .quote-author { color: var(--t-accent, var(--accent)); font-weight: 700; }
   .react-badge {
-    font-size: 10px;
-    color: var(--accent);
-    background: var(--accent-soft);
+    font-size: 9.5px;
+    color: var(--t-accent, var(--accent));
+    background: var(--t-soft, var(--accent-soft));
     border-radius: 999px;
-    padding: 0 6px;
+    padding: 0 5px;
     font-weight: 600;
   }
   .link-chips {
     display: flex;
     flex-direction: column;
     gap: 5px;
-    margin-top: 9px;
+    margin-top: 8px;
   }
   .link-chip {
     display: flex;
     align-items: center;
     gap: 6px;
-    padding: 6px 9px;
+    padding: 5px 8px;
     background: var(--chip-bg);
     border: 1px solid var(--line);
     border-radius: 8px;
-    font-size: 11.5px;
+    font-size: 11px;
     color: #2C3E50;
     text-decoration: none;
     word-break: break-word;
   }
   .link-domain {
-    font-size: 10px;
+    font-size: 9.5px;
     font-weight: 700;
-    color: var(--accent);
+    color: var(--t-accent, var(--accent));
     background: #FFFFFF;
     border: 1px solid var(--line);
     border-radius: 5px;
@@ -310,51 +675,62 @@ export const EDITORIAL_BASE_CSS = `
     flex-shrink: 0;
   }
   .link-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .tag-row {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 4px;
-    margin-top: 9px;
-  }
-  .tag-pill {
-    font-size: 10px;
-    color: var(--muted);
-    background: var(--bg);
-    border-radius: 5px;
-    padding: 1px 6px;
-  }
   .misc-card {
     background: var(--card);
     border: 1px solid var(--line);
-    border-radius: 14px;
-    padding: 12px 14px;
-    margin-bottom: 11px;
+    border-radius: 13px;
+    padding: 11px 13px;
   }
   .misc-title {
-    font-size: 12.5px;
-    font-weight: 700;
+    font-size: 12px;
+    font-weight: 800;
     color: var(--accent);
-    margin-bottom: 6px;
+    margin-bottom: 7px;
+    letter-spacing: 0.03em;
   }
   .misc-item {
-    font-size: 12px;
+    display: flex;
+    align-items: flex-start;
+    gap: 7px;
+    font-size: 11.8px;
     color: #364152;
-    padding: 4px 0;
+    padding: 6px 0;
     border-top: 1px dashed var(--line);
     word-break: break-word;
+    line-height: 1.5;
   }
-  .misc-item:first-of-type { border-top: none; }
+  .misc-item:first-of-type { border-top: none; padding-top: 2px; }
+  .misc-body { flex: 1; min-width: 0; }
+  .misc-cat {
+    display: inline-block;
+    font-size: 9.5px;
+    font-weight: 700;
+    color: var(--accent);
+    background: var(--accent-soft);
+    border-radius: 4px;
+    padding: 0 5px;
+    margin-right: 4px;
+    vertical-align: 1px;
+  }
   .page-footer {
     text-align: center;
-    font-size: 10.5px;
+    font-size: 10px;
     color: var(--subtle);
     padding: 4px 0 0;
   }
 `
 
+function getDayPhase(ts: number, tzOffsetMinutes: number): { key: string; label: string } {
+  const h = new Date(ts + tzOffsetMinutes * 60_000).getUTCHours()
+  if (h < 6) return { key: 'night', label: '深夜 · 00:00–05:59' }
+  if (h < 12) return { key: 'morning', label: '上午 · 06:00–11:59' }
+  if (h < 18) return { key: 'afternoon', label: '午间与午后 · 12:00–17:59' }
+  return { key: 'evening', label: '傍晚与晚间 · 18:00–23:59' }
+}
+
 /**
- * Pure pagination helper: assigns whole card indices to pages without ever
- * splitting a card across pages.
+ * Balanced whole-card pagination: finds the minimum number of pages k via greedy
+ * fit, then uses DP to balance page heights evenly without ever splitting a card.
  */
 export function planTopicPages(
   cardHeights: number[],
@@ -362,30 +738,92 @@ export function planTopicPages(
   contHeaderHeight: number,
   maxPageHeight: number,
 ): number[][] {
-  if (cardHeights.length === 0) return [[]]
+  const n = cardHeights.length
+  if (n === 0) return [[]]
   const limit = Math.max(400, maxPageHeight)
-  const pages: number[][] = []
-  let currentPage: number[] = []
-  let usedHeight = firstHeaderHeight
+  const heights = cardHeights.map((h) => Math.max(0, h))
 
-  for (let i = 0; i < cardHeights.length; i += 1) {
-    const cardH = Math.max(0, cardHeights[i])
-    if (currentPage.length > 0 && usedHeight + cardH > limit) {
-      pages.push(currentPage)
-      currentPage = [i]
-      usedHeight = contHeaderHeight + cardH
+  // Step 1: Greedy pass determines minimum required page count k
+  const greedy: number[][] = []
+  let cur: number[] = []
+  let used = firstHeaderHeight
+  for (let i = 0; i < n; i += 1) {
+    const ch = heights[i]
+    if (cur.length > 0 && used + ch > limit) {
+      greedy.push(cur)
+      cur = [i]
+      used = contHeaderHeight + ch
     } else {
-      currentPage.push(i)
-      usedHeight += cardH
+      cur.push(i)
+      used += ch
     }
   }
-  if (currentPage.length > 0) {
-    pages.push(currentPage)
+  if (cur.length > 0) greedy.push(cur)
+  const k = greedy.length
+  if (k <= 1 || k > 6) return greedy
+
+  // Prefix sums for O(1) segment height lookup
+  const prefix = new Array<number>(n + 1).fill(0)
+  for (let i = 0; i < n; i += 1) prefix[i + 1] = prefix[i] + heights[i]
+  const pageHeight = (pIdx: number, start: number, end: number) =>
+    (pIdx === 0 ? firstHeaderHeight : contHeaderHeight) + (prefix[end] - prefix[start])
+
+  // Step 2: Search partitions of n cards into exactly k non-empty valid pages minimizing spread
+  let bestSpread = Number.POSITIVE_INFINITY
+  let bestMax = Number.POSITIVE_INFINITY
+  let bestSplits: number[] | null = null
+
+  const splits: number[] = []
+  const dfs = (pIdx: number, start: number, curMin: number, curMax: number) => {
+    const remPages = k - pIdx
+    if (remPages === 1) {
+      const ph = pageHeight(pIdx, start, n)
+      if (ph > limit && n - start > 1) return
+      const nextMin = Math.min(curMin, ph)
+      const nextMax = Math.max(curMax, ph)
+      const spread = nextMax - nextMin
+      if (spread < bestSpread || (spread === bestSpread && nextMax < bestMax)) {
+        bestSpread = spread
+        bestMax = nextMax
+        bestSplits = [...splits, n]
+      }
+      return
+    }
+
+    const maxEnd = n - (remPages - 1)
+    for (let end = start + 1; end <= maxEnd; end += 1) {
+      const ph = pageHeight(pIdx, start, end)
+      if (ph > limit && end - start > 1) break
+      const nextMin = Math.min(curMin, ph)
+      const nextMax = Math.max(curMax, ph)
+      if (nextMax - nextMin > bestSpread) continue
+      splits.push(end)
+      dfs(pIdx + 1, end, nextMin, nextMax)
+      splits.pop()
+    }
   }
-  return pages
+
+  dfs(0, 0, Number.POSITIVE_INFINITY, 0)
+  if (!bestSplits) return greedy
+
+  const result: number[][] = []
+  let s = 0
+  for (const e of bestSplits as number[]) {
+    const pageIndices: number[] = []
+    for (let i = s; i < e; i += 1) pageIndices.push(i)
+    result.push(pageIndices)
+    s = e
+  }
+  return result
 }
 
-function renderAvatar(sha256: string | null | undefined, label: string, mediaMap: MediaDataUriMap, cls: string, fallbackCls: string): string {
+function renderAvatar(
+  sha256: string | null | undefined,
+  label: string,
+  mediaMap: MediaDataUriMap,
+  cls: string,
+  fallbackCls: string,
+): string {
   const uri = sha256 ? mediaMap[sha256] : undefined
   if (uri && uri.startsWith('data:image/')) {
     return `<img class="${cls}" src="${escapeHtml(uri)}" alt="" />`
@@ -394,53 +832,283 @@ function renderAvatar(sha256: string | null | undefined, label: string, mediaMap
   return `<div class="${fallbackCls}">${escapeHtml(initial)}</div>`
 }
 
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+/**
+ * Safely embeds inline circular micro-avatars next to recognized speaker names
+ * inside prose. Every plain segment and matched name is HTML-escaped.
+ */
+export function renderProseWithInlineAvatars(
+  text: string,
+  vm: ReportViewModel,
+  mediaMap: MediaDataUriMap,
+): string {
+  const avatars = vm.speakerAvatars
+  if (!avatars || !text) return escapeHtml(text)
+
+  const candidates = Object.entries(avatars)
+    .filter(([name, sha]) => [...name].length >= 2 && sha && mediaMap[sha]?.startsWith('data:image/'))
+    .sort((a, b) => b[0].length - a[0].length)
+    .slice(0, 24)
+
+  if (candidates.length === 0) return escapeHtml(text)
+
+  const uriByName = new Map<string, string>()
+  for (const [name, sha] of candidates) {
+    uriByName.set(name, mediaMap[sha])
+  }
+
+  const re = new RegExp(`@?(${candidates.map(([n]) => escapeRegExp(n)).join('|')})`, 'g')
+  const parts: string[] = []
+  let lastIdx = 0
+  let m: RegExpExecArray | null
+  while ((m = re.exec(text)) !== null) {
+    if (m.index > lastIdx) {
+      parts.push(escapeHtml(text.slice(lastIdx, m.index)))
+    }
+    const whole = m[0]
+    const name = m[1]
+    const prefix = whole.startsWith('@') ? '@' : ''
+    const uri = uriByName.get(name)!
+    parts.push(
+      `${prefix}<span class="inline-person"><img class="inline-ava" src="${escapeHtml(uri)}" alt="" /><span>${escapeHtml(name)}</span></span>`,
+    )
+    lastIdx = m.index + whole.length
+  }
+  if (lastIdx < text.length) {
+    parts.push(escapeHtml(text.slice(lastIdx)))
+  }
+  return parts.join('')
+}
+
 function renderSparkline(hourly: number[]): string {
   const buckets = hourly.length === 24 ? hourly : new Array<number>(24).fill(0)
   const max = Math.max(1, ...buckets)
+  let peakHour = 0
+  for (let h = 1; h < 24; h += 1) {
+    if (buckets[h] > buckets[peakHour]) peakHour = h
+  }
+  const peakVal = buckets[peakHour] ?? 0
   const bars = buckets
     .map((v) => {
-      const pct = Math.max(6, Math.round((v / max) * 100))
+      const pct = v === 0 ? 7 : Math.max(10, Math.round((v / max) * 100))
       const cls = v >= max * 0.75 && v > 0 ? 'spark-bar peak' : 'spark-bar'
       return `<div class="${cls}" style="height:${pct}%"></div>`
     })
     .join('')
+  const peakTag =
+    peakVal > 0
+      ? `<span class="sparkline-peak">峰值 ${String(peakHour).padStart(2, '0')}:00 · ${peakVal} 条</span>`
+      : ''
   return `
     <div class="sparkline-wrap">
+      <div class="sparkline-head"><span>24h 活跃节奏</span>${peakTag}</div>
       <div class="sparkline-bars">${bars}</div>
       <div class="sparkline-axis"><span>00:00</span><span>06:00</span><span>12:00</span><span>18:00</span><span>23:59</span></div>
     </div>
   `
 }
 
-export function renderMastheadHtml(vm: ReportViewModel, mediaMap: MediaDataUriMap): string {
+function renderTopSpeakersStrip(vm: ReportViewModel, mediaMap: MediaDataUriMap): string {
+  const top = vm.stats.topSpeakers.slice(0, 5)
+  if (top.length === 0) return ''
+  const maxCount = Math.max(1, ...top.map((s) => s.count))
+  const rows = top
+    .map((s) => {
+      const pct = Math.max(8, Math.round((s.count / maxCount) * 100))
+      return `<div class="speaker-row">
+        ${renderAvatar(s.avatarSha256, s.name, mediaMap, 'speaker-ava', 'speaker-ava-fallback')}
+        <span class="speaker-name">${escapeHtml(s.name)}</span>
+        <div class="speaker-track"><div class="speaker-fill" style="width:${pct}%"></div></div>
+        <span class="speaker-count">${s.count}</span>
+      </div>`
+    })
+    .join('')
+  return `<div class="speakers-strip"><div class="speakers-title">今日活跃群像</div>${rows}</div>`
+}
+
+export function renderMastheadHtml(
+  vm: ReportViewModel,
+  mediaMap: MediaDataUriMap,
+  totalPages = 1,
+): string {
+  const pageBadge = totalPages > 1 ? ` · 第 1/${totalPages} 页` : ''
+  const headline = vm.title && vm.title.trim() ? vm.title : vm.guildName
   return `
     <header class="masthead" data-role="masthead">
       <div class="masthead-top">
         ${renderAvatar(vm.guildAvatarSha256, vm.guildName, mediaMap, 'guild-avatar', 'guild-avatar-fallback')}
         <div class="masthead-meta">
-          <div class="masthead-title">${escapeHtml(vm.guildName)}</div>
-          <div class="masthead-sub">${escapeHtml(vm.dateLabel)}</div>
+          <div class="masthead-guild">${escapeHtml(vm.guildName)}</div>
+          <div class="masthead-sub">${escapeHtml(vm.dateLabel)}${pageBadge}</div>
         </div>
         <span class="brand-pill">YTTRIUM</span>
       </div>
+      <h1 class="masthead-headline">${escapeHtml(headline)}</h1>
+      <p class="overview-deck">${renderProseWithInlineAvatars(vm.overview, vm, mediaMap)}</p>
       <div class="metrics-row">
-        <div class="metric-box"><div class="metric-val">${vm.stats.totalMessages}</div><div class="metric-lbl">消息数</div></div>
+        <div class="metric-box"><div class="metric-val">${vm.stats.totalMessages}</div><div class="metric-lbl">有效消息</div></div>
         <div class="metric-box"><div class="metric-val">${vm.stats.activeUsers}</div><div class="metric-lbl">活跃群友</div></div>
         <div class="metric-box"><div class="metric-val">${vm.stats.topicCount}</div><div class="metric-lbl">话题数</div></div>
       </div>
       ${renderSparkline(vm.stats.hourlyDistribution)}
-      <p class="overview-text">${escapeHtml(vm.overview)}</p>
+      ${renderTopSpeakersStrip(vm, mediaMap)}
     </header>
   `
 }
 
-export function renderContinuationHeaderHtml(vm: ReportViewModel, pageNum: number, totalPages: number): string {
+export function renderContinuationHeaderHtml(
+  vm: ReportViewModel,
+  pageNum: number,
+  totalPages: number,
+): string {
   return `
     <div class="cont-header" data-role="cont-header">
       <strong>${escapeHtml(vm.guildName)}</strong>
-      <span>${escapeHtml(vm.dateLabel)} · ${pageNum}/${totalPages}</span>
+      <span>${escapeHtml(vm.dateLabel)} · 第 ${pageNum}/${totalPages} 页</span>
     </div>
   `
+}
+
+function mergeConsecutiveQuoteLines(lines: ReportQuoteLine[]): Array<{
+  userId: string
+  senderName: string
+  avatarSha256: string | null
+  timestamp: number
+  reactionSum: number
+  texts: string[]
+}> {
+  const merged: Array<{
+    userId: string
+    senderName: string
+    avatarSha256: string | null
+    timestamp: number
+    reactionSum: number
+    texts: string[]
+  }> = []
+
+  for (const line of lines) {
+    const prev = merged[merged.length - 1]
+    if (prev && prev.userId === line.userId && Math.abs(line.timestamp - prev.timestamp) <= 3 * 60_000) {
+      prev.texts.push(line.text)
+      prev.reactionSum += line.reactionCount
+    } else {
+      merged.push({
+        userId: line.userId,
+        senderName: line.senderName,
+        avatarSha256: line.avatarSha256,
+        timestamp: line.timestamp,
+        reactionSum: line.reactionCount,
+        texts: [line.text],
+      })
+    }
+  }
+  return merged
+}
+
+function renderQuoteGroupHtml(
+  group: ReportQuoteGroup,
+  vm: ReportViewModel,
+  mediaMap: MediaDataUriMap,
+): string {
+  const merged = mergeConsecutiveQuoteLines(group.lines)
+  if (merged.length === 0) return ''
+
+  const uniqueUsers = new Set(merged.map((m) => m.userId))
+  if (uniqueUsers.size === 1) {
+    const sp = merged[0]
+    const hm = formatTimeHm(sp.timestamp, vm.tzOffsetMinutes)
+    const react = sp.reactionSum > 0 ? `<span class="react-badge">赞 ${sp.reactionSum}</span>` : ''
+    const paras = sp.texts
+      .map((t) => `<div class="quote-ed-text">${renderProseWithInlineAvatars(t, vm, mediaMap)}</div>`)
+      .join('')
+    return `<div class="quote-editorial">
+      <span class="quote-mark">“</span>
+      ${paras}
+      <div class="quote-ed-attr">
+        ${react}
+        ${renderAvatar(sp.avatarSha256, sp.senderName, mediaMap, 'inline-ava', 'stack-ava-fb')}
+        <span class="quote-author">${escapeHtml(sp.senderName)}</span>
+        <span>${escapeHtml(hm)}</span>
+      </div>
+    </div>`
+  }
+
+  // Multi-speaker mini dialogue bubbles with subtle alternating tint
+  const userOrder = new Map<string, number>()
+  const turns = merged
+    .map((sp) => {
+      if (!userOrder.has(sp.userId)) userOrder.set(sp.userId, userOrder.size)
+      const isAlt = (userOrder.get(sp.userId) ?? 0) % 2 === 1
+      const hm = formatTimeHm(sp.timestamp, vm.tzOffsetMinutes)
+      const react = sp.reactionSum > 0 ? `<span class="react-badge">赞 ${sp.reactionSum}</span>` : ''
+      const bodyLines = sp.texts
+        .map((t) => `<div class="dlg-line">${renderProseWithInlineAvatars(t, vm, mediaMap)}</div>`)
+        .join('')
+      return `<div class="dlg-turn${isAlt ? ' alt' : ''}">
+        ${renderAvatar(sp.avatarSha256, sp.senderName, mediaMap, 'quote-avatar', 'quote-avatar-fallback')}
+        <div class="dlg-bubble">
+          <div class="quote-meta"><span class="quote-author">${escapeHtml(sp.senderName)}</span><span>${escapeHtml(hm)}</span>${react}</div>
+          ${bodyLines}
+        </div>
+      </div>`
+    })
+    .join('')
+  return `<div class="quote-dialogue">${turns}</div>`
+}
+
+function renderSummaryBodyHtml(
+  topic: ReportTopicModel,
+  vm: ReportViewModel,
+  mediaMap: MediaDataUriMap,
+): string {
+  const tier = topic.tier ?? 'standard'
+  const rawSummary = topic.summary.trim()
+
+  // Hero: concise summary + structured bullet highlights
+  if (tier === 'hero' && topic.highlights && topic.highlights.length > 0) {
+    const bullets = topic.highlights
+      .map(
+        (h) =>
+          `<li class="highlight-item"><span class="highlight-dot"></span><span>${renderProseWithInlineAvatars(h, vm, mediaMap)}</span></li>`,
+      )
+      .join('')
+    return `<p class="topic-summary">${renderProseWithInlineAvatars(rawSummary, vm, mediaMap)}</p><ul class="highlight-list">${bullets}</ul>`
+  }
+
+  // Standard: detect multi-line HH:mm timeline beats
+  const lines = rawSummary
+    .split(/\r?\n+/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+  const timelineRe = /^(\d{1,2}:\d{2})\s+(.+)$/
+  const matchedBeats = lines.map((l) => timelineRe.exec(l)).filter((m): m is RegExpExecArray => Boolean(m))
+  if (lines.length >= 2 && matchedBeats.length >= 2) {
+    const rows = lines
+      .map((l) => {
+        const m = timelineRe.exec(l)
+        if (m) {
+          return `<div class="tl-row"><span class="tl-time">${escapeHtml(m[1])}</span><span>${renderProseWithInlineAvatars(m[2], vm, mediaMap)}</span></div>`
+        }
+        return `<div class="tl-row"><span>${renderProseWithInlineAvatars(l, vm, mediaMap)}</span></div>`
+      })
+      .join('')
+    return `<div class="mini-timeline">${rows}</div>`
+  }
+
+  return `<p class="topic-summary">${renderProseWithInlineAvatars(rawSummary, vm, mediaMap)}</p>`
+}
+
+function renderAvatarStack(topic: ReportTopicModel, mediaMap: MediaDataUriMap): string {
+  const participants = topic.participants ?? []
+  if (participants.length === 0) return ''
+  const chips = participants
+    .slice(0, 5)
+    .map((p) => renderAvatar(p.avatarSha256, p.name, mediaMap, 'stack-ava', 'stack-ava-fb'))
+    .join('')
+  return `<div class="avatar-stack">${chips}</div>`
 }
 
 export function renderTopicCardHtml(
@@ -449,42 +1117,43 @@ export function renderTopicCardHtml(
   mediaMap: MediaDataUriMap,
   interactive = false,
 ): string {
+  const tier = topic.tier ?? 'standard'
+  const category: TopicCategory = topic.category ?? 'other'
+  const theme = CATEGORY_THEME[category] ?? CATEGORY_THEME.other
+  const styleVar = `--t-accent:${theme.accent};--t-soft:${theme.soft};`
+
   const startHm = formatTimeHm(topic.startTs, vm.tzOffsetMinutes)
   const endHm = formatTimeHm(topic.endTs, vm.tzOffsetMinutes)
   const spanLabel = startHm === endHm ? startHm : `${startHm}–${endHm}`
-  const meta = `${spanLabel} · ${topic.participantCount} 人参与 · ${topic.messageCount} 条消息`
+  const metaText = `${spanLabel} · ${topic.participantCount}人`
+  const heatPill = `<span class="topic-heat-pill">${topic.messageCount} 条</span>`
 
   const thumbItems = topic.media
     .map((m) => ({ media: m, uri: mediaMap[m.sha256] }))
-    .filter((x): x is { media: ReportTopicModel['media'][number]; uri: string } => Boolean(x.uri && x.uri.startsWith('data:image/')))
+    .filter((x): x is { media: ReportTopicModel['media'][number]; uri: string } =>
+      Boolean(x.uri && x.uri.startsWith('data:image/')),
+    )
     .slice(0, 2)
 
-  const mediaHtml =
-    thumbItems.length > 0
-      ? `<div class="media-grid cols-${thumbItems.length}">${thumbItems
-          .map((x) => `<img class="media-thumb" src="${escapeHtml(x.uri)}" alt="${escapeHtml(x.media.visionSummary ?? '')}" />`)
-          .join('')}</div>`
-      : ''
+  const isBriefSplit = tier === 'brief' && thumbItems.length === 1
+  const summaryHtml = renderSummaryBodyHtml(topic, vm, mediaMap)
+  const bodyHtml = isBriefSplit
+    ? `<div class="brief-split">${summaryHtml}<img class="brief-thumb" src="${escapeHtml(thumbItems[0].uri)}" alt="${escapeHtml(thumbItems[0].media.visionSummary ?? '')}" /></div>`
+    : `${summaryHtml}${
+        thumbItems.length > 0
+          ? `<div class="media-grid cols-${thumbItems.length}">${thumbItems
+              .map(
+                (x) =>
+                  `<img class="media-thumb" src="${escapeHtml(x.uri)}" alt="${escapeHtml(x.media.visionSummary ?? '')}" />`,
+              )
+              .join('')}</div>`
+          : ''
+      }`
 
   const quotesHtml =
     topic.quotes.length > 0
       ? `<div class="quote-list">${topic.quotes
-          .map(
-            (group) =>
-              `<div class="quote-group">${group.lines
-                .map((line) => {
-                  const hm = formatTimeHm(line.timestamp, vm.tzOffsetMinutes)
-                  const react = line.reactionCount > 0 ? `<span class="react-badge">赞 ${line.reactionCount}</span>` : ''
-                  return `<div class="quote-line">
-                    ${renderAvatar(line.avatarSha256, line.senderName, mediaMap, 'quote-avatar', 'quote-avatar-fallback')}
-                    <div class="quote-body">
-                      <div class="quote-meta"><span class="quote-author">${escapeHtml(line.senderName)}</span><span>${escapeHtml(hm)}</span>${react}</div>
-                      <div>${escapeHtml(line.text)}</div>
-                    </div>
-                  </div>`
-                })
-                .join('')}</div>`,
-          )
+          .map((group) => renderQuoteGroupHtml(group, vm, mediaMap))
           .join('')}</div>`
       : ''
 
@@ -510,10 +1179,12 @@ export function renderTopicCardHtml(
           .join('')}</div>`
       : ''
 
-  const tagsHtml =
-    interactive && topic.tags.length > 0
-      ? `<div class="tag-row">${topic.tags.map((tag) => `<span class="tag-pill">#${escapeHtml(tag)}</span>`).join('')}</div>`
-      : ''
+  const eyebrowTags = topic.tags.slice(0, interactive ? 6 : 2)
+  const eyebrowHtml = `<div class="eyebrow-row">${
+    tier === 'hero' ? '<span class="hero-badge">热议焦点</span>' : ''
+  }<span class="cat-pill">${escapeHtml(theme.label)}</span>${eyebrowTags
+    .map((tag) => `<span class="mini-tag">#${escapeHtml(tag)}</span>`)
+    .join('')}</div>`
 
   const anchorHtml =
     interactive && topic.anchors.length > 0
@@ -521,40 +1192,73 @@ export function renderTopicCardHtml(
       : ''
 
   return `
-    <article class="topic-card" data-role="card">
+    <article class="topic-card tier-${tier}" style="${styleVar}">
+      ${eyebrowHtml}
       <div class="topic-head">
         <span class="topic-num">${topic.index}</span>
         <h2 class="topic-title">${escapeHtml(topic.title)}</h2>
       </div>
-      <div class="topic-meta">${escapeHtml(meta)}</div>
-      <p class="topic-summary">${escapeHtml(topic.summary)}</p>
-      ${mediaHtml}
+      <div class="topic-meta-bar">
+        <div class="meta-left">
+          ${renderAvatarStack(topic, mediaMap)}
+          <span class="topic-meta-text">${escapeHtml(metaText)}</span>
+        </div>
+        ${heatPill}
+      </div>
+      ${bodyHtml}
       ${quotesHtml}
       ${linksHtml}
-      ${tagsHtml}
       ${anchorHtml}
     </article>
   `
 }
 
-export function renderMiscCardHtml(vm: ReportViewModel): string {
+export function renderMiscCardHtml(vm: ReportViewModel, mediaMap: MediaDataUriMap = {}): string {
   if (vm.misc.length === 0) return ''
   const items = vm.misc
     .map((m) => {
       const safeUrl = sanitizeHttpUrl(m.url)
+      const ava = m.senderName
+        ? renderAvatar(m.avatarSha256, m.senderName, mediaMap, 'quote-avatar', 'quote-avatar-fallback')
+        : ''
+      const cat = m.category ? `<span class="misc-cat">${escapeHtml(m.category)}</span>` : ''
       const who = m.senderName ? `<strong>${escapeHtml(m.senderName)}：</strong>` : ''
-      const content = safeUrl
+      const bodyText = safeUrl
         ? `<a href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer" style="color:var(--accent);text-decoration:none;">${escapeHtml(m.text)}</a>`
-        : escapeHtml(m.text)
-      return `<div class="misc-item">${who}${content}</div>`
+        : renderProseWithInlineAvatars(m.text, vm, mediaMap)
+      return `<div class="misc-item">${ava}<div class="misc-body">${cat}${who}${bodyText}</div></div>`
     })
     .join('')
   return `
-    <section class="misc-card" data-role="card">
+    <section class="misc-card">
       <div class="misc-title">其他拾遗</div>
       ${items}
     </section>
   `
+}
+
+export function renderCardSlotsHtml(
+  vm: ReportViewModel,
+  mediaMap: MediaDataUriMap,
+  interactive = false,
+): string[] {
+  const slots: string[] = []
+  let lastPhase = ''
+  for (const topic of vm.topics) {
+    const phase = getDayPhase(topic.startTs, vm.tzOffsetMinutes)
+    const divider =
+      phase.key !== lastPhase && vm.topics.length >= 3
+        ? `<div class="phase-divider">${escapeHtml(phase.label)}</div>`
+        : ''
+    lastPhase = phase.key
+    slots.push(
+      `<div class="card-slot" data-role="card">${divider}${renderTopicCardHtml(topic, vm, mediaMap, interactive)}</div>`,
+    )
+  }
+  if (vm.misc.length > 0) {
+    slots.push(`<div class="card-slot" data-role="card">${renderMiscCardHtml(vm, mediaMap)}</div>`)
+  }
+  return slots
 }
 
 export function renderFooterHtml(vm: ReportViewModel, pageNum: number, totalPages: number): string {
@@ -567,12 +1271,9 @@ export function buildMeasureDocumentHtml(
   mediaMap: MediaDataUriMap,
   viewportWidth = 420,
 ): string {
-  const cards = [
-    ...vm.topics.map((t) => renderTopicCardHtml(t, vm, mediaMap, false)),
-    ...(vm.misc.length > 0 ? [renderMiscCardHtml(vm)] : []),
-  ]
+  const slots = renderCardSlotsHtml(vm, mediaMap, false)
   const widthCss = `.page-canvas{width:${Math.max(320, Math.min(720, Math.trunc(viewportWidth)))}px;}`
-  return `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><style>${EDITORIAL_BASE_CSS}${widthCss}</style></head><body><div class="page-canvas" id="root">${renderMastheadHtml(vm, mediaMap)}${renderContinuationHeaderHtml(vm, 2, 2)}${cards.join('')}${renderFooterHtml(vm, 1, 1)}</div></body></html>`
+  return `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><style>${EDITORIAL_BASE_CSS}${widthCss}</style></head><body><div class="page-canvas" id="root">${renderMastheadHtml(vm, mediaMap, 2)}${renderContinuationHeaderHtml(vm, 2, 2)}${slots.join('')}${renderFooterHtml(vm, 1, 1)}</div></body></html>`
 }
 
 export function buildPageHtml(
@@ -583,15 +1284,12 @@ export function buildPageHtml(
   totalPages: number,
   viewportWidth = 420,
 ): string {
-  const allCards = [
-    ...vm.topics.map((t) => renderTopicCardHtml(t, vm, mediaMap, false)),
-    ...(vm.misc.length > 0 ? [renderMiscCardHtml(vm)] : []),
-  ]
+  const allSlots = renderCardSlotsHtml(vm, mediaMap, false)
   const header =
     pageNum === 1
-      ? renderMastheadHtml(vm, mediaMap)
+      ? renderMastheadHtml(vm, mediaMap, totalPages)
       : renderContinuationHeaderHtml(vm, pageNum, totalPages)
-  const selected = cardIndices.map((idx) => allCards[idx] ?? '').join('')
+  const selected = cardIndices.map((idx) => allSlots[idx] ?? '').join('')
   const widthCss = `.page-canvas{width:${Math.max(320, Math.min(720, Math.trunc(viewportWidth)))}px;}`
   return `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><style>${EDITORIAL_BASE_CSS}${widthCss}</style></head><body><div class="page-canvas">${header}${selected}${renderFooterHtml(vm, pageNum, totalPages)}</div></body></html>`
 }

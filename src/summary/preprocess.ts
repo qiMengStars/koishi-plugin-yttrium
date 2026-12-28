@@ -25,10 +25,70 @@ export interface VisionCandidate {
 
 export interface PreprocessResult {
   nameMap: Map<string, string>
+  suppressedUsers: Set<string>
   formattedLines: Array<{ seq: number; timestamp: number; line: string }>
   chunks: PreprocessedChunk[]
   visionCandidates: VisionCandidate[]
   totalEstimatedTokens: number
+}
+
+const AT_NUMERIC_RE = /@(\d{5,12})\b/g
+const DOUBLE_IMG_RE = /\[图片:\s*\[图片\]\]/g
+const DOUBLE_EMOJI_RE = /\[图片:\s*\[动画表情\]\]/g
+
+/**
+ * Replaces raw numeric @QQ mentions with resolved display names and strips
+ * nested OneBot image placeholder artifacts like `[图片: [图片]]`.
+ */
+export function resolveAtMentions(text: string, nameMap: Map<string, string>): string {
+  return text
+    .replace(DOUBLE_IMG_RE, '[图片]')
+    .replace(DOUBLE_EMOJI_RE, '[动画表情]')
+    .replace(AT_NUMERIC_RE, (full, uid: string) => {
+      const name = nameMap.get(uid)
+      return name ? `@${name}` : full
+    })
+}
+
+/**
+ * Detects automated template-spam accounts (e.g. noisy third-party RP bots)
+ * that repeatedly emit >= 4 long (>= 50 char) messages sharing the same
+ * normalized 12-char opening prefix.
+ */
+export function detectRepetitiveSpamUsers(messages: EnrichedMessage[]): Set<string> {
+  const byUserPrefix = new Map<string, Map<string, number>>()
+  for (const msg of messages) {
+    const raw = (msg.plain_text ?? '').replace(/[\s\p{P}\p{S}]+/gu, '')
+    if ([...raw].length < 50) continue
+    const prefix = [...raw].slice(0, 12).join('').toLowerCase()
+    let counts = byUserPrefix.get(msg.user_id)
+    if (!counts) {
+      counts = new Map<string, number>()
+      byUserPrefix.set(msg.user_id, counts)
+    }
+    counts.set(prefix, (counts.get(prefix) ?? 0) + 1)
+  }
+
+  const spamUsers = new Set<string>()
+  for (const [uid, counts] of byUserPrefix.entries()) {
+    for (const c of counts.values()) {
+      if (c >= 4) {
+        spamUsers.add(uid)
+        break
+      }
+    }
+  }
+  return spamUsers
+}
+
+/**
+ * Rejects extreme aspect-ratio tall text screenshots (e.g. novel walls) or
+ * ultra-wide strips that become unreadable thumbnails inside report cards.
+ */
+export function isReadableCardImage(width?: number | null, height?: number | null): boolean {
+  if (!width || !height || width <= 0 || height <= 0) return true
+  const ratio = height / width
+  return ratio <= 1.75 && width / height <= 2.8
 }
 
 export function formatTimeHm(timestamp: number, tzOffsetMinutes: number): string {
@@ -178,19 +238,29 @@ export function preprocessMessages(
     chunkOverlapMessages: number
     maxOnDemandVisionPerReport: number
     essenceMsgIds?: Set<string>
+    ignoreUserIds?: string[]
   },
 ): PreprocessResult {
   const ordered = [...messages].sort((a, b) => a.timestamp - b.timestamp || a.seq - b.seq)
   const nameMap = buildCollisionSafeNameMap(ordered)
 
+  const suppressedUsers = new Set<string>([
+    ...(options.ignoreUserIds ?? []).map((id) => id.trim()).filter(Boolean),
+    ...detectRepetitiveSpamUsers(ordered),
+  ])
+  const activeOrdered =
+    suppressedUsers.size > 0
+      ? ordered.filter((m) => !suppressedUsers.has(m.user_id))
+      : ordered
+
   const seqByMsgId = new Map<string, number>()
-  for (const msg of ordered) {
+  for (const msg of activeOrdered) {
     seqByMsgId.set(msg.msg_id, msg.seq)
   }
 
-  const renderedEntries: Array<{ msg: EnrichedMessage; text: string; burst: boolean }> = ordered.map(
+  const renderedEntries: Array<{ msg: EnrichedMessage; text: string; burst: boolean }> = activeOrdered.map(
     (msg) => {
-      const semantic = formatMessageSemantics(msg)
+      const semantic = resolveAtMentions(formatMessageSemantics(msg), nameMap)
       return {
         msg,
         text: semantic,
@@ -231,7 +301,13 @@ export function preprocessMessages(
     const reactTag = reacts > 0 ? ` [赞×${reacts}]` : ''
     const essenceTag = options.essenceMsgIds?.has(msg.msg_id) ? ' [精华]' : ''
     const mediaShaTags = (msg.media ?? [])
-      .filter((m) => m.sha256 && m.asset?.kind === 'image' && m.asset?.file_status === 'stored')
+      .filter(
+        (m) =>
+          m.sha256 &&
+          m.asset?.kind === 'image' &&
+          m.asset?.file_status === 'stored' &&
+          isReadableCardImage(m.asset.width, m.asset.height),
+      )
       .map((m) => `[图id:${(m.sha256 as string).slice(0, 8)}]`)
       .join('')
     const mediaSuffix = mediaShaTags ? ` ${mediaShaTags}` : ''
@@ -256,6 +332,7 @@ export function preprocessMessages(
   if (formattedLines.length === 0) {
     return {
       nameMap,
+      suppressedUsers,
       formattedLines,
       chunks: [],
       visionCandidates: [],
@@ -319,9 +396,10 @@ export function preprocessMessages(
 
   return {
     nameMap,
+    suppressedUsers,
     formattedLines,
     chunks,
-    visionCandidates: selectVisionCandidates(ordered, options.maxOnDemandVisionPerReport),
+    visionCandidates: selectVisionCandidates(activeOrdered, options.maxOnDemandVisionPerReport),
     totalEstimatedTokens,
   }
 }

@@ -2,10 +2,9 @@ import type { MediaDataUriMap, ReportViewModel } from '../types'
 import { escapeHtml } from '../utils/sanitize'
 import {
   EDITORIAL_BASE_CSS,
+  renderCardSlotsHtml,
   renderFooterHtml,
   renderMastheadHtml,
-  renderMiscCardHtml,
-  renderTopicCardHtml,
 } from './template'
 
 const STANDALONE_EXTRA_CSS = `
@@ -67,8 +66,7 @@ document.addEventListener('click', async (ev) => {
 `
 
 export function buildStandaloneHtml(vm: ReportViewModel, mediaMap: MediaDataUriMap = {}): string {
-  const topicCards = vm.topics.map((t) => renderTopicCardHtml(t, vm, mediaMap, true)).join('')
-  const miscCard = renderMiscCardHtml(vm)
+  const slots = renderCardSlotsHtml(vm, mediaMap, true).join('')
 
   return `<!DOCTYPE html>
 <html lang="zh-CN">
@@ -81,9 +79,8 @@ export function buildStandaloneHtml(vm: ReportViewModel, mediaMap: MediaDataUriM
 <body>
   <div class="standalone-shell">
     <main class="page-canvas">
-      ${renderMastheadHtml(vm, mediaMap)}
-      ${topicCards}
-      ${miscCard}
+      ${renderMastheadHtml(vm, mediaMap, 1)}
+      ${slots}
       ${renderFooterHtml(vm, 1, 1)}
     </main>
   </div>

@@ -41,6 +41,7 @@ export interface SummaryConfig {
   chunkOverlapMessages: number
   tzOffsetMinutes: number
   tonePrompt: string
+  ignoreUserIds?: string[]
 }
 
 export interface RenderConfig {
@@ -134,6 +135,7 @@ export const DEFAULT_CONFIG: YttriumConfig = {
     chunkOverlapMessages: 6,
     tzOffsetMinutes: 480,
     tonePrompt: '文风平衡、克制且易读，也可贴合群聊本身氛围，旨在让不常看群的人高效了解群聊。',
+    ignoreUserIds: [],
   },
   render: {
     viewportWidth: 420,
@@ -207,18 +209,33 @@ export interface ReportLinkItem {
   timestamp: number
 }
 
+export type TopicTier = 'hero' | 'standard' | 'brief'
+export type TopicCategory = 'tech' | 'game' | 'life' | 'fun' | 'mood' | 'other'
+
+export interface TopicParticipant {
+  userId: string
+  name: string
+  avatarSha256: string | null
+}
+
 export interface ReportMediaItem {
   sha256: string
   kind: string
   mime: string | null
   visionSummary: string | null
   msgSeq: number
+  width?: number | null
+  height?: number | null
 }
 
 export interface ReportTopicModel {
   index: number
   title: string
   summary: string
+  tier?: TopicTier
+  category?: TopicCategory
+  highlights?: string[]
+  participants?: TopicParticipant[]
   heatScore: number
   participantCount: number
   messageCount: number
@@ -236,6 +253,8 @@ export interface ReportMiscItem {
   text: string
   url?: string
   senderName?: string
+  avatarSha256?: string | null
+  category?: string
   msgSeq?: number
   timestamp?: number
 }
@@ -249,7 +268,7 @@ export interface ReportStatsSummary {
   forwardCount: number
   fileCount: number
   hourlyDistribution: number[]
-  topSpeakers: Array<{ userId: string; name: string; count: number }>
+  topSpeakers: Array<{ userId: string; name: string; count: number; avatarSha256?: string | null }>
   eventCounts: Record<string, number>
 }
 
@@ -258,6 +277,7 @@ export interface ReportViewModel {
   guildId: string
   guildName: string
   guildAvatarSha256: string | null
+  speakerAvatars?: Record<string, string>
   reportType: ReportType
   periodFrom: number
   periodTo: number

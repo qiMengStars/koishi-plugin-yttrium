@@ -78,7 +78,8 @@ export const Config: Schema<YttriumConfig> = Schema.object({
     chunkOverlapMessages: Schema.number().min(0).max(30).default(DEFAULT_CONFIG.summary.chunkOverlapMessages),
     tzOffsetMinutes: Schema.number().min(-720).max(840).default(DEFAULT_CONFIG.summary.tzOffsetMinutes),
     tonePrompt: Schema.string().default(DEFAULT_CONFIG.summary.tonePrompt),
-  }).default(DEFAULT_CONFIG.summary),
+    ignoreUserIds: Schema.array(Schema.string()).default(DEFAULT_CONFIG.summary.ignoreUserIds ?? []).description('总结时忽略的噪声/刷屏账号 QQ 号列表'),
+  }).default({ ...DEFAULT_CONFIG.summary, ignoreUserIds: DEFAULT_CONFIG.summary.ignoreUserIds ?? [] }),
   render: Schema.object({
     viewportWidth: Schema.number().min(320).max(720).default(DEFAULT_CONFIG.render.viewportWidth),
     deviceScaleFactor: Schema.number().min(1).max(3).default(DEFAULT_CONFIG.render.deviceScaleFactor),
@@ -863,9 +864,12 @@ export { CatchupService } from './summary/catchup'
 export { FollowupService } from './summary/followup'
 export {
   buildCollisionSafeNameMap,
+  detectRepetitiveSpamUsers,
   formatDateLabel,
   formatTimeHm,
+  isReadableCardImage,
   preprocessMessages,
+  resolveAtMentions,
   selectVisionCandidates,
 } from './summary/preprocess'
 export {

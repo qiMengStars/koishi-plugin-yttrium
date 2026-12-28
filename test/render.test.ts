@@ -87,12 +87,46 @@ function sampleVm(): ReportViewModel {
 }
 
 describe('Renderer & HTML export', () => {
-  it('plans whole-card pagination without splitting any topic card', () => {
+  it('plans whole-card pagination without splitting any topic card and balances page heights', () => {
     const pages = planTopicPages([1200, 1400, 1500, 1100, 900], 500, 120, 3800)
     expect(pages).toEqual([[0, 1], [2, 3, 4]])
 
+    // Balanced DP splits 4 equal cards into 2+2 instead of greedy 3+1
+    expect(planTopicPages([900, 900, 900, 900], 300, 100, 3200)).toEqual([[0, 1], [2, 3]])
+
     // Single oversized card stays alone on its page instead of looping or splitting
     expect(planTopicPages([5000, 600], 500, 120, 3800)).toEqual([[0], [1]])
+  })
+
+  it('renders inline avatars safely, displays headline/topSpeakers, hero highlights, brief split, and merges consecutive quotes', () => {
+    const vm = sampleVm()
+    vm.speakerAvatars = { 'Alice': 'ava_alice', '<Eve>': 'ava_eve' }
+    vm.stats.topSpeakers = [{ userId: 'u1', name: 'Alice', count: 25, avatarSha256: 'ava_alice' }]
+    vm.topics[0].tier = 'hero'
+    vm.topics[0].category = 'tech'
+    vm.topics[0].highlights = ['Alice 提出了关键方案', '讨论了 <Eve> 的边界']
+    vm.topics[0].participants = [{ userId: 'u1', name: 'Alice', avatarSha256: 'ava_alice' }]
+    vm.topics[0].quotes = [
+      {
+        lines: [
+          { msgSeq: 11, userId: 'u1', senderName: 'Alice', avatarSha256: 'ava_alice', timestamp: 1_700_010_000_000, text: '第一句', reactionCount: 2 },
+          { msgSeq: 12, userId: 'u1', senderName: 'Alice', avatarSha256: 'ava_alice', timestamp: 1_700_010_010_000, text: '第二句', reactionCount: 1 },
+        ],
+      },
+    ]
+    const mediaMap = { ava_alice: 'data:image/webp;base64,AAA=', ava_eve: 'data:image/webp;base64,BBB=' }
+    const html = buildPageHtml(vm, mediaMap, [0, 1], 1, 2)
+    expect(html).toContain('日报标题 &lt;XSS&gt;')
+    expect(html).toContain('今日活跃群像')
+    expect(html).toContain('热议焦点')
+    expect(html).toContain('inline-person')
+    expect(html).toContain('&lt;Eve&gt;')
+    expect(html).not.toContain('<Eve>')
+    expect(html).toContain('avatar-stack')
+    // Consecutive quote lines from same speaker merge under single attribution
+    expect(html).toContain('quote-editorial')
+    expect(html).toContain('赞 3')
+    expect(html).toContain('第 1/2 页')
   })
 
   it('escapes HTML, enforces Noto Sans font only, and drops javascript: links', () => {

@@ -14,6 +14,9 @@ import type {
   ReportViewModel,
   SummaryConfig,
   TokenUsage,
+  TopicCategory,
+  TopicParticipant,
+  TopicTier,
 } from '../types'
 import { raceWithSignal } from '../utils/runtime'
 import {
@@ -25,7 +28,9 @@ import {
 } from '../utils/sanitize'
 import {
   formatDateLabel,
+  isReadableCardImage,
   preprocessMessages,
+  resolveAtMentions,
   totalReactionCount,
 } from './preprocess'
 
@@ -58,6 +63,9 @@ interface RawLlmQuote {
 interface RawLlmTopic {
   title: string
   summary: string
+  importance?: TopicTier
+  category?: TopicCategory
+  highlights: string[]
   tags: string[]
   anchorSeqs: number[]
   quotes: RawLlmQuote[]
@@ -67,6 +75,7 @@ interface RawLlmTopic {
 
 interface RawLlmMisc {
   kind: 'quote' | 'link' | 'note'
+  category?: string
   text: string
   msgSeq?: number
   linkId?: number
@@ -79,24 +88,51 @@ interface RawLlmReport {
   misc: RawLlmMisc[]
 }
 
-const STATIC_SUMMARY_SYSTEM_PROMPT = `你是群聊洞察编辑「Yttrium（钇）」。请把给定的群聊记录整理为结构化 JSON 总结。
+const JUNK_LINK_DOMAINS = new Set([
+  'qqbot.ugcimg.cn',
+  'q.qlogo.cn',
+  'thirdqq.qlogo.cn',
+  'gxh.vip.qq.com',
+  'multimedia.nt.qq.com.cn',
+  'p.qpic.cn',
+])
+
+const VALID_CATEGORIES = new Set<TopicCategory>(['tech', 'game', 'life', 'fun', 'mood', 'other'])
+const VALID_TIERS = new Set<TopicTier>(['hero', 'standard', 'brief'])
+
+const STATIC_SUMMARY_SYSTEM_PROMPT = `你是群聊洞察编辑「Yttrium（钇）」。请把给定的群聊记录整理为结构化 JSON 日报。
 
 核心要求：
-1. 话题内聚融合：按话题脉络（起因 → 关键观点/转折 → 结论/现状）重组并行交错的群聊。属于某个话题的金句/名场面、链接/资源与关键图片，必须归入该话题内部，不要机械拆成独立大板块。
-2. 零成本语义 Tag 回补：每个话题必须输出 3–8 个规范化 tags（将群内黑话、代称、缩写翻译为标准检索词）。
-3. 元数据引用规则：
-   - 金句仅输出 msgSeqs（单条或 2–4 条对白消息编号，即每行开头的 #数字）以及可选短摘录 excerpt；禁止编造不存在的消息编号。
-   - 链接仅引用给定【链接清单】中的 id（linkIds），不要凭空编造 URL。
-   - 图片仅引用消息行内出现的 [图id:xxxxxxxx] 前缀（featuredMediaIds），每个热点话题最多选 2 张。
-4. 只输出合法 JSON 对象，字段如下：
+1. 全景均衡覆盖（严禁偏科或大杂烩）：
+   - 通览全天从早到晚的全部记录，既不要把某 1–2 个话题无限铺陈，也不要漏掉有价值的短插曲/独立讨论。
+   - **严禁大杂烩**：相隔超过 2 小时且主题无关的事件必须拆成独立话题，不要强行合并成一张跨半天的大卡。
+   - 按实际体量与热度给每个话题标注 importance：
+     * "hero"（1–2 个）：全天消息最多、讨论最深的主线话题；必须提供 2–3 条 highlights 短要点（每条 25–55 字，脉络清晰）。
+     * "standard"（2–5 个）：中等体量话题；若含多个时间转折，请用 "HH:mm ..." 以换行符 \\n 分行写成简短时间线，方便扫读。
+     * "brief"（若干）：10–30 条消息的小插曲或轻松收尾；用 1–2 句精炼概括，最多 0–1 条引用，绝不注水硬撑。
+2. 话题内聚融合与语义 Tag 回补：
+   - 属于某话题的金句/名场面、链接/资源与关键图片必须归入该话题内部；输出 category（"tech"|"game"|"life"|"fun"|"mood"|"other"）。
+   - 每个话题输出 3–6 个规范化 tags（将黑话、缩写、代称翻译为标准检索词）。
+3. 严守事实与时段准确：
+   - 只能依据真实看到的文字与摘要描述，**绝不猜测未识别 [图片] 的画面内容**，也不要把回复者的话安到发图者头上。
+   - 时段词必须与 HH:mm 严格一致（00–05 凌晨/深夜、06–11 上午、12–13 午间、14–17 下午、18–19 傍晚、20–23 晚间）。
+   - 同一事件与链接不得在 topics 与 misc 中重复出现。
+4. 元数据引用规则：
+   - 金句仅输出 msgSeqs（单条或 2–4 条对白消息编号，即行首 #数字）及可选短摘录 excerpt；禁止编造消息编号。
+   - 链接仅引用【链接清单】中的 id（linkIds），图片仅引用行内出现的 [图id:xxxxxxxx] 前缀（featuredMediaIds，每个话题最多 2 张，不要选纯文字长截图）。
+   - misc（0–4 条）仅放无法归入任何话题的独立价值信息，附上 category（"黑话"|"科普"|"吐槽"|"资源"|"动态"），且 **text 开头不要重复发言人昵称**。
+5. 只输出合法 JSON 对象：
 {
-  "title": "简明日期/主题标题",
-  "overview": "2–3 句精炼总览导语",
+  "title": "简明有画面感的一句话日报头条标题",
+  "overview": "2 句精炼总览导语（严格贴合实际时段）",
   "topics": [
     {
       "title": "规范化话题标题",
-      "summary": "3–6 行清晰脉络摘要",
-      "tags": ["关键词1", "同义词2", "黑话对应标准词3"],
+      "importance": "hero" | "standard" | "brief",
+      "category": "tech" | "game" | "life" | "fun" | "mood" | "other",
+      "summary": "1–3 句概述；standard 若有多节点请用 HH:mm 换行分段",
+      "highlights": ["hero 话题填写 2–3 条短要点"],
+      "tags": ["关键词1", "标准检索词2"],
       "anchorSeqs": [101, 108],
       "quotes": [{ "msgSeqs": [102, 103], "excerpt": "可选短摘录" }],
       "linkIds": [1],
@@ -104,19 +140,22 @@ const STATIC_SUMMARY_SYSTEM_PROMPT = `你是群聊洞察编辑「Yttrium（钇�
     }
   ],
   "misc": [
-    { "kind": "quote" | "link" | "note", "text": "无法归入具体话题的零散高价值内容", "msgSeq": 200, "linkId": 2 }
+    { "kind": "quote" | "link" | "note", "category": "黑话", "text": "简洁内容（不重复主语昵称）", "msgSeq": 200, "linkId": 2 }
   ]
 }`
 
-const STATIC_CHUNK_SYSTEM_PROMPT = `你是群聊分段提炼助手。请从当前这一段群聊记录中提取所有值得保留的话题、金句消息编号、链接 id、关键图前缀与语义 tags。
-不要丢弃有价值的短结论或高反应名场面。仅输出合法 JSON：
+const STATIC_CHUNK_SYSTEM_PROMPT = `你是群聊分段提炼助手。请均衡提取本段聊天中全部有价值的话题（不要只抓一两个大话题而遗漏短插曲），不要强行合并无关事件。
+严禁猜测未识别 [图片] 的画面，保持 HH:mm 时段准确。仅输出合法 JSON：
 {
   "title": "分段标题",
   "overview": "分段简述",
   "topics": [
     {
       "title": "话题标题",
+      "importance": "hero" | "standard" | "brief",
+      "category": "tech" | "game" | "life" | "fun" | "mood" | "other",
       "summary": "简洁脉络摘要",
+      "highlights": [],
       "tags": ["关键词1", "同义词2"],
       "anchorSeqs": [101, 108],
       "quotes": [{ "msgSeqs": [102], "excerpt": "可选短摘录" }],
@@ -187,9 +226,22 @@ function validateLlmReport(raw: unknown): RawLlmReport {
           .filter((q) => q.msgSeqs.length > 0 || (q.excerpt && q.excerpt.length > 0))
       : []
 
+    const impRaw = typeof t.importance === 'string' ? t.importance.trim().toLowerCase() : ''
+    const importance: TopicTier | undefined = VALID_TIERS.has(impRaw as TopicTier)
+      ? (impRaw as TopicTier)
+      : undefined
+    const catRaw = typeof t.category === 'string' ? t.category.trim().toLowerCase() : ''
+    const category: TopicCategory | undefined = VALID_CATEGORIES.has(catRaw as TopicCategory)
+      ? (catRaw as TopicCategory)
+      : undefined
+    const highlights = asStringArray(t.highlights, 4)
+
     return {
       title: tTitle,
       summary: tSummary,
+      importance,
+      category,
+      highlights,
       tags: asStringArray(t.tags ?? t.aliases, 10),
       anchorSeqs: asIntArray(t.anchorSeqs ?? t.anchors ?? t.anchor_seqs, 20),
       quotes: quotes.slice(0, 4),
@@ -206,13 +258,14 @@ function validateLlmReport(raw: unknown): RawLlmReport {
         .map((m) => {
           const kind: 'quote' | 'link' | 'note' =
             m.kind === 'quote' || m.kind === 'link' ? m.kind : 'note'
+          const category = typeof m.category === 'string' ? stripInvisibleAndControl(m.category).slice(0, 8) : undefined
           const text = typeof m.text === 'string' ? stripInvisibleAndControl(m.text) : ''
           const msgSeqRaw = typeof m.msgSeq === 'number' ? m.msgSeq : undefined
           const linkIdRaw = typeof m.linkId === 'number' ? m.linkId : undefined
-          return { kind, text, msgSeq: msgSeqRaw, linkId: linkIdRaw }
+          return { kind, category: category || undefined, text, msgSeq: msgSeqRaw, linkId: linkIdRaw }
         })
         .filter((m) => m.text.length > 0)
-        .slice(0, 8)
+        .slice(0, 6)
     : []
 
   return { title, overview, topics, misc }
@@ -267,6 +320,13 @@ function fuzzyFindMsgByExcerpt(excerpt: string, messages: EnrichedMessage[]): En
   return best?.msg ?? null
 }
 
+function cleanQuoteDisplayText(raw: string, nameMap: Map<string, string>): string {
+  const resolved = resolveAtMentions(raw, nameMap)
+  // Strip trailing standalone `[图片]` / `[动画表情]` tag when prose text already exists
+  const stripped = resolved.replace(/\s*\[(?:图片|动画表情)\]\s*$/g, '').trim()
+  return stripped || resolved.trim()
+}
+
 function buildQuoteLine(msg: EnrichedMessage, nameMap: Map<string, string>): ReportQuoteLine {
   return {
     msgSeq: msg.seq,
@@ -276,9 +336,28 @@ function buildQuoteLine(msg: EnrichedMessage, nameMap: Map<string, string>): Rep
       sanitizeDisplayName(msg.senderSnapshot?.card, msg.senderSnapshot?.nickname, msg.user_id),
     avatarSha256: msg.senderSnapshot?.avatar_sha256 ?? null,
     timestamp: msg.timestamp,
-    text: formatMessageSemantics(msg),
+    text: cleanQuoteDisplayText(formatMessageSemantics(msg), nameMap),
     reactionCount: totalReactionCount(msg),
   }
+}
+
+function isUsefulLink(domain: string, url: string): boolean {
+  const d = domain.trim().toLowerCase()
+  if (JUNK_LINK_DOMAINS.has(d)) return false
+  if (d.endsWith('.ugcimg.cn') || d.endsWith('.qlogo.cn')) return false
+  if (/^https?:\/\/[^/]+\/.*\.(?:png|jpe?g|gif|webp)(?:\?|$)/i.test(url)) return false
+  return true
+}
+
+function normalizeUrlForDedup(url: string): string {
+  return url.trim().replace(/\/+$/, '').toLowerCase()
+}
+
+function stripLeadingSpeakerName(text: string, senderName?: string): string {
+  if (!senderName) return text
+  const trimmed = text.trim()
+  const escaped = senderName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  return trimmed.replace(new RegExp(`^${escaped}[：:\\s]+`), '').trim() || trimmed
 }
 
 export interface SummaryPipelineDeps {
@@ -368,6 +447,7 @@ export class SummaryPipeline {
       chunkOverlapMessages: config.chunkOverlapMessages,
       maxOnDemandVisionPerReport: config.maxOnDemandVisionPerReport,
       essenceMsgIds,
+      ignoreUserIds: config.ignoreUserIds,
     })
 
     // Stage 2: Smart on-demand vision with per-image & total budget guards
@@ -387,24 +467,45 @@ export class SummaryPipeline {
             chunkOverlapMessages: config.chunkOverlapMessages,
             maxOnDemandVisionPerReport: config.maxOnDemandVisionPerReport,
             essenceMsgIds,
+            ignoreUserIds: config.ignoreUserIds,
           })
         : initialPre
 
-    const linksCatalog = links
+    const activeMessages =
+      pre.suppressedUsers.size > 0
+        ? messages.filter((m) => !pre.suppressedUsers.has(m.user_id))
+        : messages
+
+    const seenCatalogUrls = new Set<string>()
+    const usefulLinks = links.filter((l) => {
+      if (pre.suppressedUsers.has(l.user_id)) return false
+      const safeUrl = sanitizeHttpUrl(l.url)
+      if (!safeUrl || !isUsefulLink(l.domain, safeUrl)) return false
+      const key = normalizeUrlForDedup(safeUrl)
+      if (seenCatalogUrls.has(key)) return false
+      seenCatalogUrls.add(key)
+      return true
+    })
+
+    const linksCatalog = usefulLinks
       .map((l) => {
-        const safeUrl = sanitizeHttpUrl(l.url)
-        if (!safeUrl) return null
         const title = l.title ? stripInvisibleAndControl(l.title) : l.domain
         return `#${l.id} [${l.domain}] ${title} (msg #${l.msg_seq})`
       })
-      .filter((s): s is string => Boolean(s))
       .join('\n')
 
     const dateLabel = formatDateLabel(input.from, input.to, config.tzOffsetMinutes)
+    const activeUsersCount =
+      pre.suppressedUsers.size > 0
+        ? new Set(activeMessages.map((m) => m.user_id)).size
+        : stats.activeUsers
+    const totalMessagesCount =
+      pre.suppressedUsers.size > 0 ? activeMessages.length : stats.totalMessages
+
     const metaHeader = [
       `群名：${guildName}（${input.guildId}）`,
       `时段：${dateLabel}`,
-      `统计：${stats.totalMessages} 条消息 / ${stats.activeUsers} 位活跃群友`,
+      `统计：${totalMessagesCount} 条有效消息 / ${activeUsersCount} 位活跃群友`,
       `语气要求：${config.tonePrompt}`,
     ].join('\n')
 
@@ -481,11 +582,20 @@ export class SummaryPipeline {
 
     // Deterministic backfill from Iridium records
     const msgBySeq = new Map<number, EnrichedMessage>()
+    const avatarByUserId = new Map<string, string>()
     const mediaByPrefix = new Map<string, ReportMediaItem>()
-    for (const msg of messages) {
+    for (const msg of activeMessages) {
       msgBySeq.set(msg.seq, msg)
+      if (msg.senderSnapshot?.avatar_sha256) {
+        avatarByUserId.set(msg.user_id, msg.senderSnapshot.avatar_sha256)
+      }
       for (const m of msg.media ?? []) {
-        if (m.sha256 && m.asset?.kind === 'image' && m.asset.file_status === 'stored') {
+        if (
+          m.sha256 &&
+          m.asset?.kind === 'image' &&
+          m.asset.file_status === 'stored' &&
+          isReadableCardImage(m.asset.width, m.asset.height)
+        ) {
           const prefix = m.sha256.slice(0, 8).toLowerCase()
           if (!mediaByPrefix.has(prefix)) {
             mediaByPrefix.set(prefix, {
@@ -494,15 +604,27 @@ export class SummaryPipeline {
               mime: m.asset.mime,
               visionSummary: m.asset.vision_summary,
               msgSeq: msg.seq,
+              width: m.asset.width,
+              height: m.asset.height,
             })
           }
         }
       }
     }
 
-    const linkById = new Map(links.map((l) => [l.id, l]))
+    const speakerAvatars: Record<string, string> = {}
+    for (const [uid, displayName] of pre.nameMap.entries()) {
+      if (pre.suppressedUsers.has(uid)) continue
+      const ava = avatarByUserId.get(uid)
+      if (ava && displayName) {
+        speakerAvatars[displayName] = ava
+      }
+    }
 
-    const topics: ReportTopicModel[] = llmReport.topics.map((t, idx) => {
+    const linkById = new Map(usefulLinks.map((l) => [l.id, l]))
+    const usedTopicUrls = new Set<string>()
+
+    const rawTopicsBuilt: ReportTopicModel[] = llmReport.topics.map((t, idx) => {
       const validAnchors = t.anchorSeqs.filter((s) => msgBySeq.has(s))
 
       const quoteGroups: ReportQuoteGroup[] = []
@@ -514,7 +636,7 @@ export class SummaryPipeline {
         }
         // Realign via excerpt if model drifted a sequence ID
         if (lines.length === 0 && q.excerpt) {
-          const realigned = fuzzyFindMsgByExcerpt(q.excerpt, messages)
+          const realigned = fuzzyFindMsgByExcerpt(q.excerpt, activeMessages)
           if (realigned) {
             lines.push(buildQuoteLine(realigned, pre.nameMap))
           }
@@ -525,11 +647,16 @@ export class SummaryPipeline {
       }
 
       const topicLinks: ReportLinkItem[] = []
+      const topicSeenUrls = new Set<string>()
       for (const lid of t.linkIds) {
         const rawLink = linkById.get(lid)
         if (!rawLink) continue
         const safeUrl = sanitizeHttpUrl(rawLink.url)
-        if (!safeUrl) continue
+        if (!safeUrl || !isUsefulLink(rawLink.domain, safeUrl)) continue
+        const normUrl = normalizeUrlForDedup(safeUrl)
+        if (topicSeenUrls.has(normUrl)) continue
+        topicSeenUrls.add(normUrl)
+        usedTopicUrls.add(normUrl)
         topicLinks.push({
           id: rawLink.id,
           msgSeq: rawLink.msg_seq,
@@ -554,7 +681,7 @@ export class SummaryPipeline {
         }
       }
 
-      // Compute exact bounds & heat from verified anchors/quotes/links
+      // Compute exact bounds, participants & heat from verified anchors/quotes/links
       const allSeqs = new Set<number>(validAnchors)
       for (const g of quoteGroups) for (const l of g.lines) allSeqs.add(l.msgSeq)
       for (const l of topicLinks) allSeqs.add(l.msgSeq)
@@ -568,21 +695,33 @@ export class SummaryPipeline {
       let endTs = input.to
       let participantCount = 0
       let messageCount = anchoredMsgs.length
+      let participants: TopicParticipant[] = []
       if (anchoredMsgs.length > 0) {
         const sortedTs = anchoredMsgs.map((m) => m.timestamp).sort((a, b) => a - b)
         startTs = sortedTs[0]
         endTs = sortedTs[sortedTs.length - 1]
         // Count anchored messages + direct replies / tight +-5min neighborhood around each anchor
-        // instead of sweeping unrelated messages across the full [minTs, maxTs] span
         const anchorMsgIds = new Set(anchoredMsgs.map((m) => m.msg_id))
-        const nearbyMsgs = messages.filter(
+        const nearbyMsgs = activeMessages.filter(
           (m) =>
             allSeqs.has(m.seq) ||
             (m.reply_to_msg_id !== null && anchorMsgIds.has(m.reply_to_msg_id)) ||
             anchoredMsgs.some((a) => Math.abs(m.timestamp - a.timestamp) <= 5 * 60_000),
         )
-        participantCount = new Set(nearbyMsgs.map((m) => m.user_id)).size
+        const countByUser = new Map<string, number>()
+        for (const m of nearbyMsgs) {
+          countByUser.set(m.user_id, (countByUser.get(m.user_id) ?? 0) + 1)
+        }
+        participantCount = countByUser.size
         messageCount = Math.max(anchoredMsgs.length, nearbyMsgs.length)
+        participants = [...countByUser.entries()]
+          .sort((a, b) => b[1] - a[1])
+          .slice(0, 5)
+          .map(([uid]) => ({
+            userId: uid,
+            name: pre.nameMap.get(uid) ?? uid,
+            avatarSha256: avatarByUserId.get(uid) ?? null,
+          }))
       }
 
       const reactionSum = anchoredMsgs.reduce((sum, m) => sum + totalReactionCount(m), 0)
@@ -592,6 +731,10 @@ export class SummaryPipeline {
         index: idx + 1,
         title: t.title,
         summary: t.summary,
+        tier: t.importance ?? 'standard',
+        category: t.category ?? 'other',
+        highlights: t.highlights.slice(0, 3),
+        participants,
         heatScore,
         participantCount,
         messageCount,
@@ -605,17 +748,44 @@ export class SummaryPipeline {
       }
     })
 
+    // Strictly sort topics chronologically for clear story progression
+    const topics = rawTopicsBuilt
+      .sort((a, b) => a.startTs - b.startTs || a.endTs - b.endTs)
+      .map((t, idx) => ({ ...t, index: idx + 1 }))
+
+    // Normalize tier guardrails: brief for small topics, max 2 hero topics
+    for (const t of topics) {
+      if (t.messageCount <= 22 && t.participantCount < 6) {
+        t.tier = 'brief'
+      }
+    }
+    const heroCandidates = topics
+      .filter((t) => t.tier === 'hero')
+      .sort((a, b) => b.heatScore - a.heatScore)
+    for (const demoted of heroCandidates.slice(2)) {
+      demoted.tier = 'standard'
+    }
+    if (heroCandidates.length === 0 && topics.length >= 2) {
+      const top = [...topics].sort((a, b) => b.heatScore - a.heatScore)[0]
+      if (top && top.messageCount >= 40) top.tier = 'hero'
+    }
+
     const misc: ReportMiscItem[] = []
     for (const item of llmReport.misc) {
       if (item.linkId !== undefined) {
         const rawLink = linkById.get(item.linkId)
         const safeUrl = rawLink ? sanitizeHttpUrl(rawLink.url) : null
-        if (rawLink && safeUrl) {
+        if (rawLink && safeUrl && isUsefulLink(rawLink.domain, safeUrl)) {
+          const normUrl = normalizeUrlForDedup(safeUrl)
+          if (usedTopicUrls.has(normUrl)) continue
+          const sName = pre.nameMap.get(rawLink.user_id)
           misc.push({
             kind: 'link',
-            text: item.text,
+            category: item.category ?? '资源',
+            text: stripLeadingSpeakerName(item.text, sName),
             url: safeUrl,
-            senderName: pre.nameMap.get(rawLink.user_id),
+            senderName: sName,
+            avatarSha256: avatarByUserId.get(rawLink.user_id) ?? null,
             msgSeq: rawLink.msg_seq,
             timestamp: rawLink.timestamp,
           })
@@ -623,14 +793,27 @@ export class SummaryPipeline {
         }
       }
       const msg = item.msgSeq !== undefined ? msgBySeq.get(item.msgSeq) : undefined
+      const sName = msg ? pre.nameMap.get(msg.user_id) : undefined
       misc.push({
         kind: item.kind,
-        text: item.text,
+        category: item.category ?? (item.kind === 'quote' ? '金句' : '拾遗'),
+        text: stripLeadingSpeakerName(resolveAtMentions(item.text, pre.nameMap), sName),
         msgSeq: msg?.seq,
-        senderName: msg ? pre.nameMap.get(msg.user_id) : undefined,
+        senderName: sName,
+        avatarSha256: msg ? (avatarByUserId.get(msg.user_id) ?? null) : null,
         timestamp: msg?.timestamp,
       })
     }
+
+    const topSpeakers = stats.topSpeakers
+      .filter((s) => !pre.suppressedUsers.has(s.userId))
+      .slice(0, 5)
+      .map((s) => ({
+        userId: s.userId,
+        name: pre.nameMap.get(s.userId) ?? sanitizeDisplayName(s.card, s.nickname, s.userId),
+        count: s.count,
+        avatarSha256: avatarByUserId.get(s.userId) ?? null,
+      }))
 
     const reportId = `rpt_${input.guildId}_${dateLabel.replace(/[^0-9]/g, '')}_${crypto.randomBytes(3).toString('hex')}`
     const viewModel: ReportViewModel = {
@@ -638,26 +821,23 @@ export class SummaryPipeline {
       guildId: input.guildId,
       guildName,
       guildAvatarSha256,
+      speakerAvatars,
       reportType,
       periodFrom: input.from,
       periodTo: input.to,
       dateLabel,
       title: llmReport.title || `${guildName} · ${dateLabel}`,
-      overview: llmReport.overview || `本时段共产生 ${stats.totalMessages} 条消息，由 ${stats.activeUsers} 位群友参与讨论。`,
+      overview: llmReport.overview || `本时段共产生 ${totalMessagesCount} 条有效消息，由 ${activeUsersCount} 位群友参与讨论。`,
       stats: {
-        totalMessages: stats.totalMessages,
-        activeUsers: stats.activeUsers,
+        totalMessages: totalMessagesCount,
+        activeUsers: activeUsersCount,
         topicCount: topics.length,
         mediaCount: stats.mediaCount,
-        linkCount: stats.linkCount,
+        linkCount: usefulLinks.length,
         forwardCount: stats.forwardCount,
         fileCount: stats.fileCount,
         hourlyDistribution: stats.hourlyDistribution,
-        topSpeakers: stats.topSpeakers.map((s) => ({
-          userId: s.userId,
-          name: pre.nameMap.get(s.userId) ?? sanitizeDisplayName(s.card, s.nickname, s.userId),
-          count: s.count,
-        })),
+        topSpeakers,
         eventCounts: stats.eventCounts,
       },
       topics,
