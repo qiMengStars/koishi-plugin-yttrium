@@ -18,6 +18,7 @@ export interface LlmSlotConfig {
   apiKey?: string
   model?: string
   maxInputTokens?: number
+  maxOutputTokens?: number
   jsonMode?: JsonMode
   temperature?: number
   timeoutMs?: number
@@ -27,6 +28,7 @@ export interface LlmSlotConfig {
 
 export interface LlmConfig {
   default: Required<Pick<LlmSlotConfig, 'baseUrl' | 'apiKey' | 'model' | 'maxInputTokens' | 'jsonMode' | 'temperature' | 'timeoutMs'>> & {
+    maxOutputTokens?: number
     stream?: boolean
     extraBody?: Record<string, unknown>
   }
@@ -131,6 +133,7 @@ export const DEFAULT_CONFIG: YttriumConfig = {
       apiKey: '',
       model: 'cn:deepseek-v4.1-flash',
       maxInputTokens: 32_000,
+      maxOutputTokens: 16_384,
       jsonMode: 'auto',
       temperature: 0.3,
       timeoutMs: 180_000,

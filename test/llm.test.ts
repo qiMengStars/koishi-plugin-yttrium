@@ -217,8 +217,9 @@ describe('LlmClient', () => {
         },
       },
       fetchFn: vi.fn(async (_url, init) => {
-        const body = JSON.parse(String(init?.body)) as { stream?: boolean }
+        const body = JSON.parse(String(init?.body)) as { stream?: boolean; max_tokens?: number }
         expect(body.stream).toBe(true)
+        expect(body.max_tokens).toBe(16_384)
         return new Response(sseBody, {
           status: 200,
           headers: { 'content-type': 'text/event-stream; charset=utf-8' },
@@ -234,7 +235,8 @@ describe('LlmClient', () => {
     ])
     expect(res.usage.totalTokens).toBe(20)
 
-    // Inline SSE error chunk triggers automatic fallback to next endpoint
+    // Reasoning-only truncated stream (empty content, finish_reason=length) rejects clearly and triggers fallback
+    const reasons: string[] = []
     const fbClient = new LlmClient({
       config: {
         default: {
@@ -246,12 +248,13 @@ describe('LlmClient', () => {
         },
         fallbacks: [{ baseUrl: 'https://backup.example.com/v1', apiKey: 'sk-2', model: 'm2' }],
       },
+      onFallback: (info) => reasons.push(info.reason),
       fetchFn: vi.fn(async (url) => {
         if (String(url).includes('primary.example.com')) {
-          return new Response('data: {"error":{"message":"upstream overloaded"}}\n\n', {
-            status: 200,
-            headers: { 'content-type': 'text/event-stream' },
-          })
+          return new Response(
+            'data: {"choices":[{"delta":{"reasoning_content":"thinking..."},"finish_reason":"length"}]}\n\ndata: [DONE]\n\n',
+            { status: 200, headers: { 'content-type': 'text/event-stream' } },
+          )
         }
         return new Response(
           'data: {"model":"m2","choices":[{"delta":{"content":"{\\"ok\\":true}"}}]}\n\ndata: [DONE]\n\n',
@@ -266,5 +269,6 @@ describe('LlmClient', () => {
     })
     expect(fbRes.model).toBe('m2')
     expect(fbRes.data).toEqual({ ok: true })
+    expect(reasons[0]).toMatch(/empty content.*finish_reason=length.*reasoning_chars=11/)
   })
 })

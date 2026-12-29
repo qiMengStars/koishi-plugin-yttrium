@@ -8,6 +8,7 @@ export interface ResolvedLlmSlot {
   apiKey: string
   model: string
   maxInputTokens: number
+  maxOutputTokens: number
   jsonMode: JsonMode
   temperature: number
   timeoutMs: number
@@ -68,6 +69,7 @@ export interface LlmClientOptions {
 interface OpenAiChatResponse {
   model?: string
   choices?: Array<{
+    finish_reason?: string | null
     message?: {
       content?: string | null
       reasoning_content?: string | null
@@ -90,8 +92,10 @@ interface OpenAiStreamChunk {
   model?: string
   error?: { message?: string; code?: string | number } | string
   choices?: Array<{
+    finish_reason?: string | null
     delta?: {
       content?: string | null
+      reasoning_content?: string | null
       tool_calls?: Array<{
         index?: number
         id?: string
@@ -114,6 +118,8 @@ function parseSseText(rawText: string, fallbackModel: string): ChatCompletionRes
 function createSseAccumulator(fallbackModel: string) {
   let model = fallbackModel
   let sawChunk = false
+  let finishReason: string | null = null
+  let reasoningChars = 0
   const contentParts: string[] = []
   const toolCallMap = new Map<number, { id: string; type: 'function'; function: { name: string; arguments: string } }>()
   let usage: TokenUsage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 }
@@ -144,7 +150,14 @@ function createSseAccumulator(fallbackModel: string) {
             : {}),
         }
       }
-      const delta = chunk.choices?.[0]?.delta
+      const choice = chunk.choices?.[0]
+      if (choice?.finish_reason) {
+        finishReason = choice.finish_reason
+      }
+      const delta = choice?.delta
+      if (typeof delta?.reasoning_content === 'string') {
+        reasoningChars += delta.reasoning_content.length
+      }
       if (typeof delta?.content === 'string') {
         contentParts.push(delta.content)
       }
@@ -166,11 +179,17 @@ function createSseAccumulator(fallbackModel: string) {
       const toolCalls = [...toolCallMap.entries()]
         .sort((a, b) => a[0] - b[0])
         .map(([, v]) => v)
-      if (!sawChunk && contentParts.length === 0 && toolCalls.length === 0) {
+      const content = contentParts.join('')
+      if (!sawChunk && content.length === 0 && toolCalls.length === 0) {
         throw new Error('LLM stream ended with empty response')
       }
+      if (content.trim().length === 0 && toolCalls.length === 0) {
+        throw new Error(
+          `LLM returned empty content (finish_reason=${finishReason ?? 'unknown'}, reasoning_chars=${reasoningChars})`,
+        )
+      }
       return {
-        content: contentParts.join(''),
+        content,
         toolCalls,
         model,
         usage,
@@ -279,6 +298,7 @@ export class LlmClient {
       apiKey: override?.apiKey !== undefined && override.apiKey !== '' ? override.apiKey : base.apiKey,
       model: (override?.model?.trim() || base.model).trim(),
       maxInputTokens: override?.maxInputTokens ?? base.maxInputTokens,
+      maxOutputTokens: override?.maxOutputTokens ?? base.maxOutputTokens ?? 16_384,
       jsonMode: override?.jsonMode ?? base.jsonMode,
       temperature: override?.temperature ?? base.temperature,
       timeoutMs: override?.timeoutMs ?? base.timeoutMs,
@@ -301,6 +321,7 @@ export class LlmClient {
         apiKey: fb.apiKey !== undefined && fb.apiKey !== '' ? fb.apiKey : primary.apiKey,
         model: (fb.model?.trim() || primary.model).trim(),
         maxInputTokens: fb.maxInputTokens ?? primary.maxInputTokens,
+        maxOutputTokens: fb.maxOutputTokens ?? primary.maxOutputTokens,
         jsonMode: fb.jsonMode ?? primary.jsonMode,
         temperature: fb.temperature ?? primary.temperature,
         timeoutMs: fb.timeoutMs ?? primary.timeoutMs,
@@ -349,6 +370,9 @@ export class LlmClient {
         messages: params.messages,
         temperature: slot.temperature,
       }
+      if (slot.maxOutputTokens > 0 && body.max_tokens === undefined) {
+        body.max_tokens = slot.maxOutputTokens
+      }
       if (slot.stream) {
         body.stream = true
       }
@@ -387,9 +411,18 @@ export class LlmClient {
           return { ok: true, response: parseSseText(text, slot.model) }
         }
         const parsed = JSON.parse(text) as OpenAiChatResponse
-        const msg = parsed.choices?.[0]?.message
+        const choice = parsed.choices?.[0]
+        const msg = choice?.message
         if (!msg) {
           throw new Error('LLM response contained no choices[0].message')
+        }
+        const content = typeof msg.content === 'string' ? msg.content : ''
+        const toolCalls = Array.isArray(msg.tool_calls) ? msg.tool_calls : []
+        if (content.trim().length === 0 && toolCalls.length === 0) {
+          const rcLen = typeof msg.reasoning_content === 'string' ? msg.reasoning_content.length : 0
+          throw new Error(
+            `LLM returned empty content (finish_reason=${choice?.finish_reason ?? 'unknown'}, reasoning_chars=${rcLen})`,
+          )
         }
         const usage: TokenUsage = {
           promptTokens: Number(parsed.usage?.prompt_tokens ?? 0),
@@ -402,8 +435,8 @@ export class LlmClient {
         return {
           ok: true,
           response: {
-            content: typeof msg.content === 'string' ? msg.content : '',
-            toolCalls: Array.isArray(msg.tool_calls) ? msg.tool_calls : [],
+            content,
+            toolCalls,
             model: parsed.model || slot.model,
             usage,
           },
