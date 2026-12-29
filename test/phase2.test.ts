@@ -258,7 +258,16 @@ describe('Phase 2 modules', () => {
     })
     expect(ok).toMatchObject({ ok: true, albumId: 'alb_1', uploadedCount: 1 })
     expect(calls[1].action).toBe('upload_image_to_qun_album')
-    expect(calls[1].params?.file).toBe(`base64://${page.png.toString('base64')}`)
+    expect(calls[1].params?.file).toBe(`base64://${page.webp.toString('base64')}`)
+
+    const okPng = await uploadImagesToGroupAlbum(internal, {
+      guildId: '1001',
+      albumName: '群日报归档',
+      pages: [page],
+      imageFormat: 'png',
+    })
+    expect(okPng).toMatchObject({ ok: true, albumId: 'alb_1', uploadedCount: 1 })
+    expect(calls[calls.length - 1].params?.file).toBe(`base64://${page.png.toString('base64')}`)
 
     const missing = await uploadImagesToGroupAlbum(internal, {
       guildId: '1001',

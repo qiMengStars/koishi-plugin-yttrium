@@ -45,12 +45,15 @@ export interface SummaryConfig {
   ignoreUserIds?: string[]
 }
 
+export type SendImageFormat = 'webp' | 'png'
+
 export interface RenderConfig {
   viewportWidth: number
   deviceScaleFactor: number
   maxPageHeight: number
   webpQuality: number
   renderTimeoutMs: number
+  imageFormat?: SendImageFormat
 }
 
 export interface StorageConfig {
@@ -149,6 +152,7 @@ export const DEFAULT_CONFIG: YttriumConfig = {
     maxPageHeight: 3800,
     webpQuality: 88,
     renderTimeoutMs: 30_000,
+    imageFormat: 'webp',
   },
   storage: {
     dbPath: 'data/yttrium.db',

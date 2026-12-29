@@ -89,7 +89,10 @@ export const Config: Schema<YttriumConfig> = Schema.object({
     maxPageHeight: Schema.number().min(1200).max(12_000).default(DEFAULT_CONFIG.render.maxPageHeight),
     webpQuality: Schema.number().min(50).max(100).default(DEFAULT_CONFIG.render.webpQuality),
     renderTimeoutMs: Schema.number().min(5000).max(120_000).default(DEFAULT_CONFIG.render.renderTimeoutMs),
-  }).default(DEFAULT_CONFIG.render),
+    imageFormat: Schema.union(['webp', 'png'])
+      .default(DEFAULT_CONFIG.render.imageFormat ?? 'webp')
+      .description('发送到群聊与群相册的图片格式（默认 webp，体积更小；如遇兼容问题可切换 png）'),
+  }).default({ ...DEFAULT_CONFIG.render, imageFormat: DEFAULT_CONFIG.render.imageFormat ?? 'webp' }),
   storage: Schema.object({
     dbPath: Schema.string().default(DEFAULT_CONFIG.storage.dbPath),
     artifactsDir: Schema.string().default(DEFAULT_CONFIG.storage.artifactsDir),
@@ -239,6 +242,7 @@ export function apply(ctx: Context, config: YttriumConfig): void {
     return { ok: false, message: formatGuildResolveError(target, resolved) }
   }
 
+  const sendImageFormat = config.render.imageFormat ?? 'webp'
   const sendPagesViaBot = async (
     bot: Bot,
     target: DeliveryTarget,
@@ -246,7 +250,8 @@ export function apply(ctx: Context, config: YttriumConfig): void {
   ): Promise<string[]> => {
     const sentIds: string[] = []
     for (const page of pages) {
-      const imgEl = h.image(page.png, 'image/png')
+      const usePng = sendImageFormat === 'png' || (page.webp.length === 0 && page.png.length > 0)
+      const imgEl = h.image(usePng ? page.png : page.webp, usePng ? 'image/png' : 'image/webp')
       const res = await bot.sendMessage(target.channelId, imgEl, target.guildId ?? undefined)
       sentIds.push(...extractSentIds(res))
     }
@@ -339,6 +344,7 @@ export function apply(ctx: Context, config: YttriumConfig): void {
             guildId: deliveryTargets[0].guildId ?? targetGuild.guildId,
             albumId: route.albumId,
             albumName: route.albumName,
+            imageFormat: sendImageFormat,
           }
         : undefined
 
@@ -839,6 +845,7 @@ export function apply(ctx: Context, config: YttriumConfig): void {
                 guildId: targetGuildIds[0],
                 albumId: route.albumId,
                 albumName: route.albumName,
+                imageFormat: sendImageFormat,
               }
             : undefined,
       })

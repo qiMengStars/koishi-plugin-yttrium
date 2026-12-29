@@ -179,19 +179,22 @@ export class PuppeteerReportRenderer {
             deviceScaleFactor: this.config.deviceScaleFactor,
           })
 
-          const pngRaw = await page.screenshot({ type: 'png', fullPage: true })
+          const wantPng = (this.config.imageFormat ?? 'webp') === 'png'
           const webpRaw = await page.screenshot({
             type: 'webp',
             quality: this.config.webpQuality,
             fullPage: true,
           })
+          const pngRaw = wantPng
+            ? await page.screenshot({ type: 'png', fullPage: true })
+            : null
 
           results.push({
             index: i + 1,
             total: pageGroups.length,
             width: this.config.viewportWidth,
             height,
-            png: Buffer.from(pngRaw),
+            png: pngRaw ? Buffer.from(pngRaw) : Buffer.alloc(0),
             webp: Buffer.from(webpRaw),
           })
         }
@@ -273,19 +276,22 @@ export class PuppeteerReportRenderer {
             deviceScaleFactor: this.config.deviceScaleFactor,
           })
 
-          const pngRaw = await page.screenshot({ type: 'png', fullPage: true })
+          const wantPng = (this.config.imageFormat ?? 'webp') === 'png'
           const webpRaw = await page.screenshot({
             type: 'webp',
             quality: this.config.webpQuality,
             fullPage: true,
           })
+          const pngRaw = wantPng
+            ? await page.screenshot({ type: 'png', fullPage: true })
+            : null
 
           results.push({
             index: i + 1,
             total: pageGroups.length,
             width: this.config.viewportWidth,
             height,
-            png: Buffer.from(pngRaw),
+            png: pngRaw ? Buffer.from(pngRaw) : Buffer.alloc(0),
             webp: Buffer.from(webpRaw),
           })
         }

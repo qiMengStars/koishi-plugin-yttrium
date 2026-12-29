@@ -1,4 +1,4 @@
-import type { OneBotInternalLike, RenderedPage } from '../types'
+import type { OneBotInternalLike, RenderedPage, SendImageFormat } from '../types'
 import { normalizeSearchText } from '../utils/sanitize'
 
 export interface AlbumUploadResult {
@@ -64,6 +64,7 @@ export async function uploadImagesToGroupAlbum(
     albumId?: string
     albumName?: string
     pages: RenderedPage[]
+    imageFormat?: SendImageFormat
   },
 ): Promise<AlbumUploadResult> {
   if (!internal || typeof internal._request !== 'function') {
@@ -115,11 +116,13 @@ export async function uploadImagesToGroupAlbum(
   let uploadedCount = 0
   try {
     for (const page of options.pages) {
+      const usePng = options.imageFormat === 'png' || (page.webp.length === 0 && page.png.length > 0)
+      const buf = usePng ? page.png : page.webp
       const res = await internal._request('upload_image_to_qun_album', {
         group_id: groupIdParam,
         album_id: albumId,
         album_name: albumName,
-        file: `base64://${page.png.toString('base64')}`,
+        file: `base64://${buf.toString('base64')}`,
       })
       unwrapOneBotData(res)
       uploadedCount += 1

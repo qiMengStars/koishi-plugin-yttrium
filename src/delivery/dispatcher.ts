@@ -7,6 +7,7 @@ import type {
   OneBotInternalLike,
   RenderedPage,
   ReportViewModel,
+  SendImageFormat,
 } from '../types'
 import { uploadImagesToGroupAlbum, type AlbumUploadResult } from './onebot-album'
 
@@ -67,7 +68,7 @@ export class ReportDispatcher {
     targets: DeliveryTarget[]
     sendPages: (target: DeliveryTarget, pages: RenderedPage[]) => Promise<string[]>
     internal?: OneBotInternalLike
-    album?: { guildId: string; albumId?: string; albumName?: string }
+    album?: { guildId: string; albumId?: string; albumName?: string; imageFormat?: SendImageFormat }
   }): Promise<{ deliveredCount: number; albumResult?: AlbumUploadResult }> {
     let albumResult: AlbumUploadResult | undefined
     if (params.album && params.pages.length > 0) {
@@ -76,6 +77,7 @@ export class ReportDispatcher {
         albumId: params.album.albumId,
         albumName: params.album.albumName,
         pages: params.pages,
+        imageFormat: params.album.imageFormat,
       })
     }
 
