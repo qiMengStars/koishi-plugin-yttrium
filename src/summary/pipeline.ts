@@ -568,27 +568,63 @@ export class SummaryPipeline {
       repaired = res.repaired
       modelName = res.model
     } else {
-      const partials: RawLlmReport[] = []
-      for (const chunk of pre.chunks) {
-        const chunkPrompt = [
-          metaHeader,
-          `分段：第 ${chunk.index + 1}/${pre.chunks.length} 段`,
-          '',
-          '【本段聊天记录】',
-          chunk.text,
-          ...(linksCatalog ? ['', '【链接清单】', linksCatalog] : []),
-        ].join('\n')
-        const res = await llm.chatJson<RawLlmReport>({
-          role: 'summary',
-          systemPrompt: STATIC_CHUNK_SYSTEM_PROMPT,
-          userPrompt: chunkPrompt,
-          validate: validateLlmReport,
-          signal: input.signal,
-        })
-        partials.push(res.data)
-        totalUsage = mergeUsage(totalUsage, res.usage)
-        repaired = repaired || res.repaired
-        modelName = res.model
+      const partials: RawLlmReport[] = new Array(pre.chunks.length)
+      const chunkResults: Array<{ usage: TokenUsage; repaired: boolean; model: string }> = new Array(pre.chunks.length)
+      const concurrency = Math.min(2, pre.chunks.length)
+      const chunkAbort = new AbortController()
+      const onParentAbort = () => chunkAbort.abort(input.signal?.reason)
+      if (input.signal?.aborted) {
+        chunkAbort.abort(input.signal.reason)
+      } else {
+        input.signal?.addEventListener('abort', onParentAbort, { once: true })
+      }
+      let nextIdx = 0
+
+      const worker = async () => {
+        while (nextIdx < pre.chunks.length && !chunkAbort.signal.aborted) {
+          const current = nextIdx
+          nextIdx += 1
+          const chunk = pre.chunks[current]
+          const chunkPrompt = [
+            metaHeader,
+            `分段：第 ${chunk.index + 1}/${pre.chunks.length} 段`,
+            '',
+            '【本段聊天记录】',
+            chunk.text,
+            ...(linksCatalog ? ['', '【链接清单】', linksCatalog] : []),
+          ].join('\n')
+          try {
+            const res = await llm.chatJson<RawLlmReport>({
+              role: 'summary',
+              systemPrompt: STATIC_CHUNK_SYSTEM_PROMPT,
+              userPrompt: chunkPrompt,
+              validate: validateLlmReport,
+              signal: chunkAbort.signal,
+            })
+            partials[current] = res.data
+            chunkResults[current] = {
+              usage: res.usage,
+              repaired: res.repaired,
+              model: res.model,
+            }
+          } catch (err) {
+            if (!chunkAbort.signal.aborted) {
+              chunkAbort.abort(err)
+            }
+            throw err
+          }
+        }
+      }
+
+      try {
+        await Promise.all(Array.from({ length: concurrency }, () => worker()))
+      } finally {
+        input.signal?.removeEventListener('abort', onParentAbort)
+      }
+      for (const r of chunkResults) {
+        totalUsage = mergeUsage(totalUsage, r.usage)
+        repaired = repaired || r.repaired
+        modelName = r.model
       }
 
       const mergePrompt = [

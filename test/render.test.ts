@@ -1,8 +1,11 @@
+import { createRequire } from 'node:module'
 import { describe, expect, it } from 'vitest'
 import { buildPageHtml, planTopicPages } from '../src/render/template'
 import { buildStandaloneHtml } from '../src/render/html-export'
 import { PuppeteerReportRenderer, RenderError } from '../src/render/puppeteer'
 import { DEFAULT_CONFIG, type ReportViewModel } from '../src/types'
+
+const requireFromHere = createRequire(import.meta.url)
 
 function sampleVm(): ReportViewModel {
   return {
@@ -225,5 +228,33 @@ describe('Renderer & HTML export', () => {
   it('throws RenderError when puppeteer is unavailable (strict no-fallback)', async () => {
     const renderer = new PuppeteerReportRenderer(() => undefined, DEFAULT_CONFIG.render)
     await expect(renderer.render(sampleVm())).rejects.toBeInstanceOf(RenderError)
+  })
+
+  it('builds merged-forward image nodes in order with author, header, and requested format', () => {
+    const { buildImagePagesForwardFragment } = requireFromHere('../dist/index.js') as typeof import('../src/index')
+    const pages = [
+      { index: 1, total: 2, width: 420, height: 2000, webp: Buffer.from('webp1'), png: Buffer.from('png1') },
+      { index: 2, total: 2, width: 420, height: 1800, webp: Buffer.from('webp2'), png: Buffer.from('png2') },
+    ]
+    const webpFrag = buildImagePagesForwardFragment({
+      pages,
+      imageFormat: 'webp',
+      botId: '123456',
+      botName: 'TestBot',
+      headerText: '日报标题（共 2 页）',
+    })
+    expect(webpFrag.type).toBe('message')
+    expect(webpFrag.attrs.forward).toBe(true)
+    expect(webpFrag.children).toHaveLength(3)
+    expect(webpFrag.children[0].children[0].type).toBe('author')
+    expect(webpFrag.children[0].children[0].attrs).toEqual({ id: '123456', name: 'TestBot' })
+    expect(webpFrag.children[0].children[1].attrs.content).toBe('日报标题（共 2 页）')
+    expect(webpFrag.children[1].children[1].type).toBe('img')
+    expect(webpFrag.children[1].children[1].attrs.src).toBe(`data:image/webp;base64,${Buffer.from('webp1').toString('base64')}`)
+    expect(webpFrag.children[2].children[1].attrs.src).toBe(`data:image/webp;base64,${Buffer.from('webp2').toString('base64')}`)
+
+    const pngFrag = buildImagePagesForwardFragment({ pages, imageFormat: 'png' })
+    expect(pngFrag.children).toHaveLength(2)
+    expect(pngFrag.children[0].children[1].attrs.src).toBe(`data:image/png;base64,${Buffer.from('png1').toString('base64')}`)
   })
 })

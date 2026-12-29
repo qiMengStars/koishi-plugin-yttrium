@@ -175,6 +175,7 @@ describe('LlmClient', () => {
 
     // All endpoints failing produces a combined error message
     const failClient = new LlmClient({
+      retryDelayMs: 0,
       config: {
         default: {
           ...DEFAULT_CONFIG.llm.default,
@@ -238,6 +239,7 @@ describe('LlmClient', () => {
     // Reasoning-only truncated stream (empty content, finish_reason=length) rejects clearly and triggers fallback
     const reasons: string[] = []
     const fbClient = new LlmClient({
+      retryDelayMs: 0,
       config: {
         default: {
           ...DEFAULT_CONFIG.llm.default,
@@ -270,5 +272,204 @@ describe('LlmClient', () => {
     expect(fbRes.model).toBe('m2')
     expect(fbRes.data).toEqual({ ok: true })
     expect(reasons[0]).toMatch(/empty content.*finish_reason=length.*reasoning_chars=11/)
+  })
+
+  it('retries fast network errors twice, other transient errors once, skips retry on 401, and falls back after exhaustion', async () => {
+    // 1. Two transient fetch failures recover on attempt 3 without triggering fallback
+    const calls1: string[] = []
+    const onFallback1 = vi.fn()
+    let attempt1 = 0
+    const retryOkClient = new LlmClient({
+      retryDelayMs: 0,
+      onFallback: onFallback1,
+      config: {
+        default: {
+          ...DEFAULT_CONFIG.llm.default,
+          baseUrl: 'https://primary.example.com/v1',
+          apiKey: 'sk-1',
+          model: 'm1',
+          stream: false,
+        },
+        fallbacks: [{ baseUrl: 'https://backup.example.com/v1', apiKey: 'sk-2', model: 'm2' }],
+      },
+      fetchFn: vi.fn(async (url) => {
+        calls1.push(String(url))
+        attempt1 += 1
+        if (attempt1 <= 2) throw new TypeError('fetch failed')
+        return new Response(
+          JSON.stringify({
+            model: 'm1',
+            choices: [{ message: { content: '{"ok":true}' } }],
+            usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+          }),
+          { status: 200 },
+        )
+      }) as unknown as typeof fetch,
+    })
+    const okRes = await retryOkClient.chatCompletion({ messages: [{ role: 'user', content: 'hi' }] })
+    expect(okRes.model).toBe('m1')
+    expect(calls1).toEqual([
+      'https://primary.example.com/v1/chat/completions',
+      'https://primary.example.com/v1/chat/completions',
+      'https://primary.example.com/v1/chat/completions',
+    ])
+    expect(onFallback1).not.toHaveBeenCalled()
+
+    // 2. Permanent 401 does NOT retry primary and immediately falls back
+    const calls2: string[] = []
+    const authFailClient = new LlmClient({
+      retryDelayMs: 0,
+      config: {
+        default: {
+          ...DEFAULT_CONFIG.llm.default,
+          baseUrl: 'https://primary.example.com/v1',
+          apiKey: 'bad',
+          model: 'm1',
+          stream: false,
+        },
+        fallbacks: [{ baseUrl: 'https://backup.example.com/v1', apiKey: 'good', model: 'm2' }],
+      },
+      fetchFn: vi.fn(async (url) => {
+        const u = String(url)
+        calls2.push(u)
+        if (u.includes('primary.example.com')) {
+          return new Response('unauthorized', { status: 401 })
+        }
+        return new Response(
+          JSON.stringify({
+            model: 'm2',
+            choices: [{ message: { content: '{"ok":true}' } }],
+            usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+          }),
+          { status: 200 },
+        )
+      }) as unknown as typeof fetch,
+    })
+    const authRes = await authFailClient.chatCompletion({ messages: [{ role: 'user', content: 'hi' }] })
+    expect(authRes.model).toBe('m2')
+    expect(calls2).toEqual([
+      'https://primary.example.com/v1/chat/completions',
+      'https://backup.example.com/v1/chat/completions',
+    ])
+
+    // 3. Exhausted transient empty-content retries on primary fall back to backup
+    const calls3: string[] = []
+    const onFallback3 = vi.fn()
+    const exhaustClient = new LlmClient({
+      retryDelayMs: 0,
+      onFallback: onFallback3,
+      config: {
+        default: {
+          ...DEFAULT_CONFIG.llm.default,
+          baseUrl: 'https://primary.example.com/v1',
+          apiKey: 'sk-1',
+          model: 'm1',
+          stream: true,
+        },
+        fallbacks: [{ baseUrl: 'https://backup.example.com/v1', apiKey: 'sk-2', model: 'm2' }],
+      },
+      fetchFn: vi.fn(async (url) => {
+        const u = String(url)
+        calls3.push(u)
+        if (u.includes('primary.example.com')) {
+          return new Response(
+            'data: {"choices":[{"delta":{"reasoning_content":"hmm"}}]}\n\ndata: [DONE]\n\n',
+            { status: 200, headers: { 'content-type': 'text/event-stream' } },
+          )
+        }
+        return new Response(
+          'data: {"model":"m2","choices":[{"delta":{"content":"{\\"ok\\":true}"}}]}\n\ndata: [DONE]\n\n',
+          { status: 200, headers: { 'content-type': 'text/event-stream' } },
+        )
+      }) as unknown as typeof fetch,
+    })
+    const exRes = await exhaustClient.chatCompletion({ messages: [{ role: 'user', content: 'hi' }] })
+    expect(exRes.model).toBe('m2')
+    expect(calls3).toEqual([
+      'https://primary.example.com/v1/chat/completions',
+      'https://primary.example.com/v1/chat/completions',
+      'https://backup.example.com/v1/chat/completions',
+    ])
+    expect(onFallback3).toHaveBeenCalledTimes(1)
+  })
+
+  it('handles stalled SSE streams cleanly without lock error and does not misclassify HTTP 400 body text as network error', async () => {
+    // 1. Stalled SSE stream triggers idle timeout, cancels reader safely, retries once on primary, and succeeds
+    let stallAttempt = 0
+    const onFallbackStall = vi.fn()
+    const stallClient = new LlmClient({
+      retryDelayMs: 0,
+      onFallback: onFallbackStall,
+      config: {
+        default: {
+          ...DEFAULT_CONFIG.llm.default,
+          baseUrl: 'https://primary.example.com/v1',
+          apiKey: 'sk-1',
+          model: 'm1',
+          timeoutMs: 100,
+          stream: true,
+        },
+        fallbacks: [{ baseUrl: 'https://backup.example.com/v1', apiKey: 'sk-2', model: 'm2' }],
+      },
+      fetchFn: vi.fn(async () => {
+        stallAttempt += 1
+        if (stallAttempt === 1) {
+          const stalled = new ReadableStream<Uint8Array>({
+            start() {
+              // Never emits or closes; idleTimeoutMs (~50ms) must fire cleanly
+            },
+          })
+          return new Response(stalled, {
+            status: 200,
+            headers: { 'content-type': 'text/event-stream' },
+          })
+        }
+        return new Response(
+          'data: {"model":"m1","choices":[{"delta":{"content":"{\\"ok\\":true}"}}]}\n\ndata: [DONE]\n\n',
+          { status: 200, headers: { 'content-type': 'text/event-stream' } },
+        )
+      }) as unknown as typeof fetch,
+    })
+    const stallRes = await stallClient.chatCompletion({ messages: [{ role: 'user', content: 'hi' }] })
+    expect(stallRes.model).toBe('m1')
+    expect(stallAttempt).toBe(2)
+    expect(onFallbackStall).not.toHaveBeenCalled()
+
+    // 2. HTTP 400 whose body mentions "network" / "terminated" must NOT retry primary
+    const badReqCalls: string[] = []
+    const badReqClient = new LlmClient({
+      retryDelayMs: 0,
+      config: {
+        default: {
+          ...DEFAULT_CONFIG.llm.default,
+          baseUrl: 'https://primary.example.com/v1',
+          apiKey: 'sk-1',
+          model: 'm1',
+          stream: false,
+        },
+        fallbacks: [{ baseUrl: 'https://backup.example.com/v1', apiKey: 'sk-2', model: 'm2' }],
+      },
+      fetchFn: vi.fn(async (url) => {
+        const u = String(url)
+        badReqCalls.push(u)
+        if (u.includes('primary.example.com')) {
+          return new Response('bad request: network field terminated invalid', { status: 400 })
+        }
+        return new Response(
+          JSON.stringify({
+            model: 'm2',
+            choices: [{ message: { content: '{"ok":true}' } }],
+            usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+          }),
+          { status: 200 },
+        )
+      }) as unknown as typeof fetch,
+    })
+    const badReqRes = await badReqClient.chatCompletion({ messages: [{ role: 'user', content: 'hi' }] })
+    expect(badReqRes.model).toBe('m2')
+    expect(badReqCalls).toEqual([
+      'https://primary.example.com/v1/chat/completions',
+      'https://backup.example.com/v1/chat/completions',
+    ])
   })
 })

@@ -57,6 +57,7 @@ export interface ChatJsonResult<T> {
 export interface LlmClientOptions {
   config: LlmConfig
   fetchFn?: typeof fetch
+  retryDelayMs?: number
   onFallback?: (info: {
     fromBaseUrl: string
     fromModel: string
@@ -198,7 +199,33 @@ function createSseAccumulator(fallbackModel: string) {
   }
 }
 
-async function parseSseResponse(res: Response, fallbackModel: string): Promise<ChatCompletionResponse> {
+async function readChunkWithIdleTimeout(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  idleTimeoutMs?: number,
+): Promise<ReadableStreamReadResult<Uint8Array>> {
+  if (!idleTimeoutMs || idleTimeoutMs <= 0) {
+    return reader.read()
+  }
+  const readPromise = reader.read()
+  readPromise.catch(() => {})
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeoutPromise = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error(`LLM stream stalled after ${idleTimeoutMs}ms`))
+    }, idleTimeoutMs)
+  })
+  try {
+    return await Promise.race([readPromise, timeoutPromise])
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+  }
+}
+
+async function parseSseResponse(
+  res: Response,
+  fallbackModel: string,
+  idleTimeoutMs?: number,
+): Promise<ChatCompletionResponse> {
   if (!res.body) {
     return parseSseText(await res.text(), fallbackModel)
   }
@@ -206,10 +233,14 @@ async function parseSseResponse(res: Response, fallbackModel: string): Promise<C
   const decoder = new TextDecoder('utf-8')
   const acc = createSseAccumulator(fallbackModel)
   let buffer = ''
+  let completed = false
   try {
     while (true) {
-      const { value, done } = await reader.read()
-      if (done) break
+      const { value, done } = await readChunkWithIdleTimeout(reader, idleTimeoutMs)
+      if (done) {
+        completed = true
+        break
+      }
       buffer += decoder.decode(value, { stream: true })
       const lines = buffer.split(/\r?\n/)
       buffer = lines.pop() ?? ''
@@ -224,7 +255,14 @@ async function parseSseResponse(res: Response, fallbackModel: string): Promise<C
       }
     }
   } finally {
-    reader.releaseLock()
+    if (!completed) {
+      await reader.cancel().catch(() => {})
+    }
+    try {
+      reader.releaseLock()
+    } catch {
+      // Ignore if stream was already released or errored
+    }
   }
   return acc.finish()
 }
@@ -276,15 +314,51 @@ function isResponseFormatUnsupportedError(status: number, bodyText: string): boo
   return /response_format|json_object|structured|unsupported/i.test(bodyText)
 }
 
+function isFastNetworkError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err)
+  if (/^LLM request failed \(\d{3}\)/.test(msg)) return false
+  return /fetch failed|ECONNRESET|ETIMEDOUT|ConnectTimeoutError|UND_ERR_|socket|terminated|network/i.test(msg)
+}
+
+function isTransientSlotError(err: unknown): boolean {
+  if (isFastNetworkError(err)) return true
+  const msg = err instanceof Error ? err.message : String(err)
+  if (/LLM request failed \((408|429|500|502|503|504)\)/.test(msg)) return true
+  if (/LLM returned empty content|LLM stream ended with empty response|LLM stream stalled/i.test(msg)) {
+    return true
+  }
+  return false
+}
+
+function sleepWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0) return Promise.resolve()
+  if (signal?.aborted) {
+    return Promise.reject(signal.reason ?? new Error('LLM request aborted'))
+  }
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer)
+      reject(signal?.reason ?? new Error('LLM request aborted'))
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
 export class LlmClient {
   private readonly config: LlmConfig
   private readonly fetchFn: typeof fetch
+  private readonly retryDelayMs: number
   private readonly onFallback?: LlmClientOptions['onFallback']
   private readonly noJsonFormatKeys = new Set<string>()
 
   constructor(options: LlmClientOptions) {
     this.config = options.config
     this.fetchFn = options.fetchFn ?? fetch
+    this.retryDelayMs = options.retryDelayMs ?? 800
     this.onFallback = options.onFallback
   }
 
@@ -404,7 +478,8 @@ export class LlmClient {
         }
         const ct = (res.headers.get('content-type') ?? '').toLowerCase()
         if (ct.includes('text/event-stream')) {
-          return { ok: true, response: await parseSseResponse(res, slot.model) }
+          const idleTimeoutMs = slot.timeoutMs > 0 ? Math.min(60_000, Math.max(1, Math.floor(slot.timeoutMs / 2))) : 0
+          return { ok: true, response: await parseSseResponse(res, slot.model, idleTimeoutMs) }
         }
         const text = await res.text()
         if (text.trimStart().startsWith('data:')) {
@@ -479,24 +554,31 @@ export class LlmClient {
     const errors: string[] = []
     for (let i = 0; i < candidates.length; i += 1) {
       const slot = candidates[i]
-      try {
-        return await this.executeSlot(slot, params)
-      } catch (err) {
-        if (params.signal?.aborted) {
-          throw err
-        }
-        const reason = err instanceof Error ? err.message : String(err)
-        errors.push(reason)
-        const next = candidates[i + 1]
-        if (next) {
-          this.onFallback?.({
-            fromBaseUrl: slot.baseUrl,
-            fromModel: slot.model,
-            toBaseUrl: next.baseUrl,
-            toModel: next.model,
-            reason,
-          })
-          continue
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        try {
+          return await this.executeSlot(slot, params)
+        } catch (err) {
+          if (params.signal?.aborted) {
+            throw err
+          }
+          const maxRetries = isFastNetworkError(err) ? 2 : isTransientSlotError(err) ? 1 : 0
+          if (attempt < maxRetries) {
+            await sleepWithSignal(this.retryDelayMs, params.signal)
+            continue
+          }
+          const reason = err instanceof Error ? err.message : String(err)
+          errors.push(reason)
+          const next = candidates[i + 1]
+          if (next) {
+            this.onFallback?.({
+              fromBaseUrl: slot.baseUrl,
+              fromModel: slot.model,
+              toBaseUrl: next.baseUrl,
+              toModel: next.model,
+              reason,
+            })
+          }
+          break
         }
       }
     }

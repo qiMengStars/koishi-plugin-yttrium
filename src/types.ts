@@ -58,6 +58,7 @@ export interface RenderConfig {
   webpQuality: number
   renderTimeoutMs: number
   imageFormat?: SendImageFormat
+  multiPageForward?: boolean
 }
 
 export interface StorageConfig {
@@ -159,6 +160,7 @@ export const DEFAULT_CONFIG: YttriumConfig = {
     webpQuality: 88,
     renderTimeoutMs: 30_000,
     imageFormat: 'webp',
+    multiPageForward: true,
   },
   storage: {
     dbPath: 'data/yttrium.db',

@@ -20,7 +20,7 @@ import {
   chooseSearchDisplayMode,
   toSearchCardItems,
 } from './render/search-card'
-import { buildMergedForwardFragment } from './delivery/forward'
+import { buildImagePagesForwardFragment, buildMergedForwardFragment } from './delivery/forward'
 import { ArtifactStore } from './storage/artifacts'
 import { ReportDispatcher, type DeliveryTarget } from './delivery/dispatcher'
 import { SummaryScheduler, resolveScheduledWindow } from './scheduler/cron'
@@ -100,7 +100,14 @@ export const Config: Schema<YttriumConfig> = Schema.object({
     imageFormat: Schema.union(['webp', 'png'])
       .default(DEFAULT_CONFIG.render.imageFormat ?? 'webp')
       .description('发送到群聊与群相册的图片格式（默认 webp，体积更小；如遇兼容问题可切换 png）'),
-  }).default({ ...DEFAULT_CONFIG.render, imageFormat: DEFAULT_CONFIG.render.imageFormat ?? 'webp' }),
+    multiPageForward: Schema.boolean()
+      .default(DEFAULT_CONFIG.render.multiPageForward ?? true)
+      .description('多页长图（≥2 页）使用合并转发发送，避免群消息穿插乱序'),
+  }).default({
+    ...DEFAULT_CONFIG.render,
+    imageFormat: DEFAULT_CONFIG.render.imageFormat ?? 'webp',
+    multiPageForward: DEFAULT_CONFIG.render.multiPageForward ?? true,
+  }),
   storage: Schema.object({
     dbPath: Schema.string().default(DEFAULT_CONFIG.storage.dbPath),
     artifactsDir: Schema.string().default(DEFAULT_CONFIG.storage.artifactsDir),
@@ -257,11 +264,30 @@ export function apply(ctx: Context, config: YttriumConfig): void {
   }
 
   const sendImageFormat = config.render.imageFormat ?? 'webp'
+  const multiPageForward = config.render.multiPageForward ?? true
   const sendPagesViaBot = async (
     bot: Bot,
     target: DeliveryTarget,
     pages: RenderedPage[],
+    headerText?: string,
   ): Promise<string[]> => {
+    if (pages.length >= 2 && multiPageForward) {
+      try {
+        const fragment = buildImagePagesForwardFragment({
+          pages,
+          imageFormat: sendImageFormat,
+          botId: bot.selfId,
+          botName: bot.user?.name || 'Yttrium',
+          headerText,
+        })
+        const res = await bot.sendMessage(target.channelId, fragment, target.guildId ?? undefined)
+        return extractSentIds(res)
+      } catch (err) {
+        logger.warn(
+          `merged forward send failed (${pages.length} pages), falling back to sequential images: ${err instanceof Error ? err.message : String(err)}`,
+        )
+      }
+    }
     const sentIds: string[] = []
     for (const page of pages) {
       const usePng = sendImageFormat === 'png' || (page.webp.length === 0 && page.png.length > 0)
@@ -371,7 +397,13 @@ export function apply(ctx: Context, config: YttriumConfig): void {
       vm: gen.viewModel,
       pages: archive.pages,
       targets: deliveryTargets,
-      sendPages: (target, pages) => sendPagesViaBot(session.bot!, target, pages),
+      sendPages: (target, pages) =>
+        sendPagesViaBot(
+          session.bot!,
+          target,
+          pages,
+          `${gen.viewModel.title}（${gen.viewModel.dateLabel} · 共 ${pages.length} 页）`,
+        ),
       internal: extractBotInternal(session.bot),
       album: albumCfg,
     })
@@ -480,7 +512,13 @@ export function apply(ctx: Context, config: YttriumConfig): void {
           vm,
           pages: archive.pages,
           targets: [{ channelId: session.channelId ?? vm.guildId, guildId: session.guildId ?? null }],
-          sendPages: (target, pages) => sendPagesViaBot(session.bot!, target, pages),
+          sendPages: (target, pages) =>
+            sendPagesViaBot(
+              session.bot!,
+              target,
+              pages,
+              `${vm.title}（${vm.dateLabel} · 共 ${pages.length} 页）`,
+            ),
         })
       }
 
@@ -545,7 +583,14 @@ export function apply(ctx: Context, config: YttriumConfig): void {
         channelId: session.channelId ?? vm.guildId,
         guildId: session.guildId ?? null,
       }
-      sentIds.push(...(await sendPagesViaBot(session.bot!, target, pages)))
+      sentIds.push(
+        ...(await sendPagesViaBot(
+          session.bot!,
+          target,
+          pages,
+          `${vm.guildName} · ${vm.query}（共 ${pages.length} 页）`,
+        )),
+      )
       // Optionally append clickable plain URLs beneath image cards when links exist
       if (vm.clickableLinks.length > 0) {
         const linkLines = vm.clickableLinks
@@ -866,7 +911,13 @@ export function apply(ctx: Context, config: YttriumConfig): void {
         vm: gen.viewModel,
         pages: archive.pages,
         targets: targetGuildIds.map((gid) => ({ channelId: gid, guildId: gid })),
-        sendPages: (target, pages) => sendPagesViaBot(bot, target, pages),
+        sendPages: (target, pages) =>
+          sendPagesViaBot(
+            bot,
+            target,
+            pages,
+            `${gen.viewModel.title}（${gen.viewModel.dateLabel} · 共 ${pages.length} 页）`,
+          ),
         internal: extractBotInternal(bot),
         album:
           config.schedule.uploadAlbum && (route?.albumId || route?.albumName)
@@ -958,7 +1009,7 @@ export {
   highlightEscapedText,
   toSearchCardItems,
 } from './render/search-card'
-export { buildMergedForwardFragment } from './delivery/forward'
+export { buildImagePagesForwardFragment, buildMergedForwardFragment } from './delivery/forward'
 export { AgenticSearchService } from './search/agent'
 export { executeFastSearch, parseSearchQuery, tokenizeQuery } from './search/syntax'
 export {

@@ -1,5 +1,5 @@
 import { h, type Element } from 'koishi'
-import type { SearchCardItem } from '../types'
+import type { RenderedPage, SearchCardItem, SendImageFormat } from '../types'
 import { sanitizeHttpUrl } from '../utils/sanitize'
 import { formatTimeHm } from '../summary/preprocess'
 
@@ -32,6 +32,36 @@ export function buildMergedForwardFragment(
       .join('')
     const body = `[${dt} #${item.seq}]\n${item.text}${linkLines}`
     nodes.push(h('message', { userId: item.userId, nickname: item.senderName }, body))
+  }
+  return h('message', { forward: true }, nodes)
+}
+
+/**
+ * Wraps multi-page rendered summary/search image cards into a single merged-forward
+ * message so pages stay in exact order without being interleaved by group chat.
+ */
+export function buildImagePagesForwardFragment(params: {
+  pages: RenderedPage[]
+  imageFormat: SendImageFormat
+  botId?: string
+  botName?: string
+  headerText?: string
+}): Element {
+  const authorAttrs: Record<string, string> = {
+    name: params.botName || 'Yttrium',
+  }
+  if (params.botId) {
+    authorAttrs.id = params.botId
+  }
+
+  const nodes: Element[] = []
+  if (params.headerText) {
+    nodes.push(h('message', {}, [h('author', authorAttrs), params.headerText]))
+  }
+  for (const page of params.pages) {
+    const usePng = params.imageFormat === 'png' || (page.webp.length === 0 && page.png.length > 0)
+    const imgEl = h.image(usePng ? page.png : page.webp, usePng ? 'image/png' : 'image/webp')
+    nodes.push(h('message', {}, [h('author', authorAttrs), imgEl]))
   }
   return h('message', { forward: true }, nodes)
 }
