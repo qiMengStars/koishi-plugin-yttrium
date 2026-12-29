@@ -30,6 +30,7 @@ export interface LlmConfig {
   }
   summary?: LlmSlotConfig
   search?: LlmSlotConfig
+  fallbacks?: LlmSlotConfig[]
 }
 
 export interface SummaryConfig {
@@ -75,6 +76,7 @@ export interface ScheduleConfig {
   uploadAlbum: boolean
   minMessagesOverride?: number
   windowMode?: ScheduleWindowMode
+  rollingHours?: number
 }
 
 export interface FollowupConfig {
@@ -128,6 +130,7 @@ export const DEFAULT_CONFIG: YttriumConfig = {
       temperature: 0.3,
       timeoutMs: 90_000,
     },
+    fallbacks: [],
   },
   summary: {
     minMessagesForSummary: 15,
@@ -160,6 +163,7 @@ export const DEFAULT_CONFIG: YttriumConfig = {
     staggerMinutes: 3,
     uploadAlbum: false,
     windowMode: 'auto',
+    rollingHours: 24,
   },
   followup: {
     enabled: true,

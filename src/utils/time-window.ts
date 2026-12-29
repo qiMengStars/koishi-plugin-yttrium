@@ -5,7 +5,7 @@ export interface TimeWindow {
 }
 
 const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/
-const RELATIVE_RE = /^(\d+)\s*([hd])$/i
+const RELATIVE_RE = /^(?:最近|近)?\s*(\d+(?:\.\d+)?)\s*(mins?|m|hrs?|h|days?|d|分钟|分|小时|时|天|日)$/i
 
 function localDayStartMs(year: number, month1Based: number, day: number, tzOffsetMinutes: number): number {
   const probe = new Date(Date.UTC(year, month1Based - 1, day, 0, 0, 0, 0))
@@ -47,7 +47,15 @@ export function parseTimeWindow(
 ): TimeWindow {
   const raw = (spec ?? '').trim().toLowerCase()
 
-  if (!raw || raw === 'today' || raw === '今天' || raw === '今日') {
+  if (!raw) {
+    return {
+      from: now - 24 * 3_600_000,
+      to: now,
+      label: '近24小时',
+    }
+  }
+
+  if (raw === 'today' || raw === '今天' || raw === '今日') {
     const { year, month, day } = getLocalDateParts(now, tzOffsetMinutes)
     const start = localDayStartMs(year, month, day, tzOffsetMinutes)
     const dateStr = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`
@@ -65,14 +73,17 @@ export function parseTimeWindow(
   if (relMatch) {
     const value = Number(relMatch[1])
     const unit = relMatch[2].toLowerCase()
-    const hours = unit === 'd' ? value * 24 : value
-    if (!Number.isFinite(hours) || hours < 1 || hours > 90 * 24) {
-      throw new Error(`时间窗口超出范围（支持 1h–90d）：${spec}`)
+    const isMin = unit === 'm' || unit === 'min' || unit === 'mins' || unit === '分' || unit === '分钟'
+    const isDay = unit === 'd' || unit === 'day' || unit === 'days' || unit === '天' || unit === '日'
+    const durationMs = isMin ? value * 60_000 : isDay ? value * 86_400_000 : value * 3_600_000
+    if (!Number.isFinite(durationMs) || durationMs < 60_000 || durationMs > 90 * 86_400_000) {
+      throw new Error(`时间窗口超出范围（支持 1m–90d）：${spec}`)
     }
+    const labelUnit = isMin ? '分钟' : isDay ? '天' : '小时'
     return {
-      from: now - hours * 3_600_000,
+      from: now - Math.round(durationMs),
       to: now,
-      label: unit === 'd' ? `近${value}天` : `近${value}小时`,
+      label: `近${value}${labelUnit}`,
     }
   }
 
@@ -99,7 +110,9 @@ export function parseTimeWindow(
     }
   }
 
-  throw new Error(`无法识别的时间窗口「${spec}」（支持 today / yesterday / 6h / 3d / YYYY-MM-DD / YYYY-MM-DD~YYYY-MM-DD）`)
+  throw new Error(
+    `无法识别的时间窗口「${spec}」（默认近24小时；支持 30m / 6h / 12小时 / 3d / 3天 / today / yesterday / YYYY-MM-DD / YYYY-MM-DD~YYYY-MM-DD）`,
+  )
 }
 
 export function getLocalDateKey(ts: number, tzOffsetMinutes = 480): string {

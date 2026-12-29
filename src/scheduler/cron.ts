@@ -44,6 +44,7 @@ export function resolveScheduledWindow(
   now: number,
   tzOffsetMinutes: number,
   windowMode: ScheduleWindowMode = 'auto',
+  rollingHours = 24,
 ): TimeWindow {
   const m = HM_RE.exec(scheduleTime.trim())
   const schedHour = m ? Number(m[1]) : Number.parseInt(scheduleTime.split(':')[0] ?? '23', 10)
@@ -53,15 +54,18 @@ export function resolveScheduledWindow(
     windowMode === 'rolling_24h' ||
     (windowMode === 'auto' && Number.isFinite(schedHour) && schedHour >= 6 && schedHour < 22)
   if (useRolling && Number.isFinite(schedHour) && Number.isFinite(schedMinute)) {
+    const hours = Math.min(168, Math.max(1, Math.round(rollingHours)))
     const slotBaseTs = slotDay.from + (schedHour * 60 + schedMinute) * 60_000
-    const from = slotBaseTs - 86_400_000
+    const from = slotBaseTs - hours * 3_600_000
     const to = Math.min(slotBaseTs - 1, now)
     const startKey = getLocalDateKey(from, tzOffsetMinutes)
     const hm = `${String(schedHour).padStart(2, '0')}:${String(schedMinute).padStart(2, '0')}`
+    const startShifted = new Date(from + tzOffsetMinutes * 60_000)
+    const startHm = `${String(startShifted.getUTCHours()).padStart(2, '0')}:${String(startShifted.getUTCMinutes()).padStart(2, '0')}`
     return {
       from,
       to,
-      label: `${startKey} ${hm} ~ ${dateKey} ${hm}`,
+      label: `${startKey} ${hours === 24 ? hm : startHm} ~ ${dateKey} ${hm}`,
     }
   }
   if (Number.isFinite(schedHour) && schedHour < 6) {

@@ -55,6 +55,13 @@ export interface ChatJsonResult<T> {
 export interface LlmClientOptions {
   config: LlmConfig
   fetchFn?: typeof fetch
+  onFallback?: (info: {
+    fromBaseUrl: string
+    fromModel: string
+    toBaseUrl: string
+    toModel: string
+    reason: string
+  }) => void
 }
 
 interface OpenAiChatResponse {
@@ -128,11 +135,13 @@ function isResponseFormatUnsupportedError(status: number, bodyText: string): boo
 export class LlmClient {
   private readonly config: LlmConfig
   private readonly fetchFn: typeof fetch
+  private readonly onFallback?: LlmClientOptions['onFallback']
   private readonly noJsonFormatKeys = new Set<string>()
 
   constructor(options: LlmClientOptions) {
     this.config = options.config
     this.fetchFn = options.fetchFn ?? fetch
+    this.onFallback = options.onFallback
   }
 
   resolveSlot(role: LlmRole = 'default'): ResolvedLlmSlot {
@@ -155,14 +164,44 @@ export class LlmClient {
     }
   }
 
-  async chatCompletion(params: {
-    role?: LlmRole
-    messages: ChatMessage[]
-    tools?: ToolDefinition[]
-    forceJsonObject?: boolean
-    signal?: AbortSignal
-  }): Promise<ChatCompletionResponse> {
-    const slot = this.resolveSlot(params.role ?? 'default')
+  resolveCandidateSlots(role: LlmRole = 'default'): ResolvedLlmSlot[] {
+    const primary = this.resolveSlot(role)
+    const candidates: ResolvedLlmSlot[] = [primary]
+    const seen = new Set<string>([`${primary.baseUrl}|${primary.apiKey}|${primary.model}`])
+
+    for (const fb of this.config.fallbacks ?? []) {
+      const merged: ResolvedLlmSlot = {
+        baseUrl: (fb.baseUrl?.trim() || primary.baseUrl).trim(),
+        apiKey: fb.apiKey !== undefined && fb.apiKey !== '' ? fb.apiKey : primary.apiKey,
+        model: (fb.model?.trim() || primary.model).trim(),
+        maxInputTokens: fb.maxInputTokens ?? primary.maxInputTokens,
+        jsonMode: fb.jsonMode ?? primary.jsonMode,
+        temperature: fb.temperature ?? primary.temperature,
+        timeoutMs: fb.timeoutMs ?? primary.timeoutMs,
+        extraBody:
+          primary.extraBody || fb.extraBody
+            ? { ...(primary.extraBody ?? {}), ...(fb.extraBody ?? {}) }
+            : undefined,
+      }
+      if (!merged.baseUrl) continue
+      const key = `${merged.baseUrl}|${merged.apiKey}|${merged.model}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      candidates.push(merged)
+    }
+
+    return candidates
+  }
+
+  private async executeSlot(
+    slot: ResolvedLlmSlot,
+    params: {
+      messages: ChatMessage[]
+      tools?: ToolDefinition[]
+      forceJsonObject?: boolean
+      signal?: AbortSignal
+    },
+  ): Promise<ChatCompletionResponse> {
     const endpoint = normalizeEndpoint(slot.baseUrl)
     const modelKey = `${endpoint}|${slot.model}`
 
@@ -244,6 +283,51 @@ export class LlmClient {
       model: parsed.model || slot.model,
       usage,
     }
+  }
+
+  async chatCompletion(params: {
+    role?: LlmRole
+    messages: ChatMessage[]
+    tools?: ToolDefinition[]
+    forceJsonObject?: boolean
+    signal?: AbortSignal
+  }): Promise<ChatCompletionResponse> {
+    const candidates = this.resolveCandidateSlots(params.role ?? 'default')
+    if (params.signal?.aborted) {
+      throw params.signal.reason ?? new Error('LLM request aborted')
+    }
+
+    const errors: string[] = []
+    for (let i = 0; i < candidates.length; i += 1) {
+      const slot = candidates[i]
+      try {
+        return await this.executeSlot(slot, params)
+      } catch (err) {
+        if (params.signal?.aborted) {
+          throw err
+        }
+        const reason = err instanceof Error ? err.message : String(err)
+        errors.push(reason)
+        const next = candidates[i + 1]
+        if (next) {
+          this.onFallback?.({
+            fromBaseUrl: slot.baseUrl,
+            fromModel: slot.model,
+            toBaseUrl: next.baseUrl,
+            toModel: next.model,
+            reason,
+          })
+          continue
+        }
+      }
+    }
+
+    if (candidates.length === 1) {
+      throw new Error(errors[0] ?? 'LLM request failed')
+    }
+    throw new Error(
+      `LLM request failed on all ${candidates.length} endpoints (primary: ${errors[0]}; last: ${errors[errors.length - 1]})`,
+    )
   }
 
   async chatJson<T>(params: {

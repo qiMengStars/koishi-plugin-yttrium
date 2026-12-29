@@ -167,6 +167,11 @@ describe('Phase 2 modules', () => {
   it('parses relative, named, single-date, and range time windows accurately', () => {
     // 2026-12-27 12:00:00 +08:00 = 2026-12-27T04:00:00Z
     const now = Date.UTC(2026, 11, 27, 4, 0, 0)
+    expect(parseTimeWindow(undefined, now, 480)).toEqual({
+      from: now - 24 * 3_600_000,
+      to: now,
+      label: '近24小时',
+    })
     expect(parseTimeWindow('today', now, 480)).toEqual({
       from: Date.UTC(2026, 11, 26, 16, 0, 0),
       to: now,
@@ -178,6 +183,17 @@ describe('Phase 2 modules', () => {
       to: now,
       label: '近6小时',
     })
+    expect(parseTimeWindow('30m', now, 480)).toEqual({
+      from: now - 30 * 60_000,
+      to: now,
+      label: '近30分钟',
+    })
+    expect(parseTimeWindow('30分钟', now, 480).from).toBe(now - 30 * 60_000)
+    expect(parseTimeWindow('12小时', now, 480).from).toBe(now - 12 * 3_600_000)
+    expect(parseTimeWindow('近6小时', now, 480).from).toBe(now - 6 * 3_600_000)
+    expect(parseTimeWindow('1.5h', now, 480).from).toBe(now - 90 * 60_000)
+    expect(parseTimeWindow('3天', now, 480).from).toBe(now - 3 * 86_400_000)
+    expect(parseTimeWindow('最近2天', now, 480).from).toBe(now - 2 * 86_400_000)
     expect(parseTimeWindow('2026-12-01~2026-12-03', now, 480).label).toBe('2026-12-01 ~ 2026-12-03')
     expect(() => parseTimeWindow('2026-12-05~2026-12-01', now, 480)).toThrow()
     expect(() => parseTimeWindow('invalid', now, 480)).toThrow()
@@ -449,6 +465,12 @@ describe('Phase 2 modules', () => {
     expect(rollingMidnight.from).toBe(Date.UTC(2026, 11, 27, 16, 10, 0))
     expect(rollingMidnight.to).toBe(nowMorning - 1)
     expect(rollingMidnight.to - rollingMidnight.from).toBe(86_400_000 - 1)
+
+    // Explicit rolling_24h with custom 12h lookback
+    const rolling12h = resolveScheduledWindow('19:00', '2026-12-29', now1900, 480, 'rolling_24h', 12)
+    expect(rolling12h.from).toBe(now1900 - 12 * 3_600_000)
+    expect(rolling12h.to).toBe(now1900 - 1)
+    expect(rolling12h.label).toBe('2026-12-29 07:00 ~ 2026-12-29 19:00')
 
     // DB-backed idempotency guard matches existing daily report by period_from
     const db = new SqliteDatabase(':memory:')

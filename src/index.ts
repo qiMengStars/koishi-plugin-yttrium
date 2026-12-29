@@ -68,6 +68,9 @@ export const Config: Schema<YttriumConfig> = Schema.object({
     }).default(DEFAULT_CONFIG.llm.default),
     summary: LlmSlotOverrideSchema.description('可选：总结专用模型覆盖'),
     search: LlmSlotOverrideSchema.description('可选：检索专用模型覆盖'),
+    fallbacks: Schema.array(LlmSlotOverrideSchema)
+      .default([])
+      .description('备用模型回退列表：主接口失败（如 401/429/5xx/超时/网络错误）时按顺序自动切换'),
   }),
   summary: Schema.object({
     minMessagesForSummary: Schema.number().min(1).default(DEFAULT_CONFIG.summary.minMessagesForSummary),
@@ -101,6 +104,7 @@ export const Config: Schema<YttriumConfig> = Schema.object({
     uploadAlbum: Schema.boolean().default(DEFAULT_CONFIG.schedule.uploadAlbum),
     minMessagesOverride: Schema.number().min(1),
     windowMode: Schema.union(['auto', 'calendar_day', 'rolling_24h']).default(DEFAULT_CONFIG.schedule.windowMode ?? 'auto').description('统计时间窗：auto（06:00–21:59 用近24h滚动窗，其余用自然日）、calendar_day（自然日）、rolling_24h（前一日定时点至今24h）'),
+    rollingHours: Schema.number().min(1).max(168).default(DEFAULT_CONFIG.schedule.rollingHours ?? 24).description('rolling_24h 模式下的回溯小时数（默认 24 小时，范围 1–168）'),
   }),
   followup: Schema.object({
     enabled: Schema.boolean().default(DEFAULT_CONFIG.followup.enabled),
@@ -174,7 +178,14 @@ export function apply(ctx: Context, config: YttriumConfig): void {
   runMigrations(db)
   const repo = new YttriumRepository(db)
   const artifacts = new ArtifactStore(artifactsDir, config.storage)
-  const llm = new LlmClient({ config: config.llm })
+  const llm = new LlmClient({
+    config: config.llm,
+    onFallback: (info) => {
+      logger.warn(
+        `LLM primary failed (${info.fromModel} @ ${info.fromBaseUrl}: ${info.reason}), falling back to ${info.toModel} @ ${info.toBaseUrl}`,
+      )
+    },
+  })
   const summaryPipeline = new SummaryPipeline({
     iridium: ctx.iridium,
     repo,
@@ -253,7 +264,11 @@ export function apply(ctx: Context, config: YttriumConfig): void {
   // Command: yttrium.summary
   const sumCmd = ctx
     .command('yttrium.summary [window:string]', '生成群聊话题内聚总结', { authority })
+    .usage(
+      '默认总结最近 24 小时。支持直接传时长或用 -d 指定：/日报 6h、/日报 12小时、/日报 30分钟、/日报 3d、/日报 today、/日报 yesterday、/日报 2026-12-28、/日报 2026-12-25~2026-12-28。',
+    )
     .option('guild', '-g <target:string> 目标群号、群名或别名')
+    .option('duration', '-d <window:string> 显式指定总结时长或时间段，如 30m / 6h / 12小时 / 3d / today / 2026-12-28')
     .option('to', '--to <target:string> 将结果跨群发送到指定目标群')
     .option('html', '--html 同步导出独立单页 HTML')
     .option('album', '--album 上传至配置的群相册')
@@ -269,7 +284,8 @@ export function apply(ctx: Context, config: YttriumConfig): void {
 
     let win
     try {
-      win = parseTimeWindow(windowSpec, Date.now(), config.summary.tzOffsetMinutes)
+      const effectiveWindow = options?.duration?.trim() || windowSpec
+      win = parseTimeWindow(effectiveWindow, Date.now(), config.summary.tzOffsetMinutes)
     } catch (err) {
       return err instanceof Error ? err.message : String(err)
     }
@@ -349,6 +365,7 @@ export function apply(ctx: Context, config: YttriumConfig): void {
   // Command: yttrium.catchup
   const catchupCmd = ctx
     .command('yttrium.catchup [window:string]', '个人增量补课速读', { authority })
+    .usage('不传参数时从个人上次游标补课；也可显式指定时长或日期，如 /补课 6h、/补课 12小时、/补课 today。')
     .option('guild', '-g <target:string> 目标群号、群名或别名')
     .option('force', '--force 强制重新提炼增量摘要')
   if (config.commands.enableChineseAliases) catchupCmd.alias('补课')
@@ -770,6 +787,7 @@ export function apply(ctx: Context, config: YttriumConfig): void {
         now,
         config.summary.tzOffsetMinutes,
         config.schedule.windowMode,
+        config.schedule.rollingHours,
       )
 
       const existingDaily = repo

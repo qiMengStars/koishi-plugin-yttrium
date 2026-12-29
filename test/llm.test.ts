@@ -112,4 +112,82 @@ describe('LlmClient', () => {
     expect(res.usage.totalTokens).toBe(60)
     expect(seenModels).toEqual(['cheap-summary-model', 'cheap-summary-model'])
   })
+
+  it('falls back to backup slot on primary failure, respects abort signal, and reports combined errors', async () => {
+    const calledUrls: string[] = []
+    const fallbacks: Array<{ from: string; to: string }> = []
+    const fetchFn = vi.fn(async (url: string | URL | Request) => {
+      const u = String(url)
+      calledUrls.push(u)
+      if (u.includes('primary.example.com')) {
+        return new Response(JSON.stringify({ error: { code: 'invalid_api_key' } }), { status: 401 })
+      }
+      return new Response(
+        JSON.stringify({
+          model: 'backup-model',
+          choices: [{ message: { content: '{"ok":true}' } }],
+          usage: { prompt_tokens: 5, completion_tokens: 5, total_tokens: 10 },
+        }),
+        { status: 200 },
+      )
+    }) as unknown as typeof fetch
+
+    const client = new LlmClient({
+      config: {
+        default: {
+          ...DEFAULT_CONFIG.llm.default,
+          baseUrl: 'https://primary.example.com/v1',
+          apiKey: 'bad-key',
+          model: 'primary-model',
+        },
+        fallbacks: [
+          {
+            baseUrl: 'https://backup.example.com/v1',
+            apiKey: 'good-key',
+            model: 'backup-model',
+          },
+        ],
+      },
+      fetchFn,
+      onFallback: (info) => fallbacks.push({ from: info.fromBaseUrl, to: info.toBaseUrl }),
+    })
+
+    const ok = await client.chatJson({
+      systemPrompt: 'sys',
+      userPrompt: 'usr',
+      validate: (raw) => raw as { ok: boolean },
+    })
+    expect(ok.data).toEqual({ ok: true })
+    expect(ok.model).toBe('backup-model')
+    expect(calledUrls).toEqual([
+      'https://primary.example.com/v1/chat/completions',
+      'https://backup.example.com/v1/chat/completions',
+    ])
+    expect(fallbacks).toHaveLength(1)
+
+    // Pre-aborted signal must not hit fallback
+    const ac = new AbortController()
+    ac.abort(new Error('cancelled'))
+    await expect(
+      client.chatCompletion({ messages: [{ role: 'user', content: 'hi' }], signal: ac.signal }),
+    ).rejects.toThrow()
+    expect(calledUrls).toHaveLength(2)
+
+    // All endpoints failing produces a combined error message
+    const failClient = new LlmClient({
+      config: {
+        default: {
+          ...DEFAULT_CONFIG.llm.default,
+          baseUrl: 'https://primary.example.com/v1',
+          apiKey: 'bad',
+          model: 'm1',
+        },
+        fallbacks: [{ baseUrl: 'https://primary2.example.com/v1', apiKey: 'bad2', model: 'm2' }],
+      },
+      fetchFn: vi.fn(async () => new Response('down', { status: 503 })) as unknown as typeof fetch,
+    })
+    await expect(
+      failClient.chatCompletion({ messages: [{ role: 'user', content: 'hi' }] }),
+    ).rejects.toThrow(/all 2 endpoints/)
+  })
 })
