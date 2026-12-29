@@ -1,5 +1,8 @@
 # koishi-plugin-yttrium
 
+> [!NOTE]
+> Pure vibe coding.
+
 基于 `koishi-plugin-iridium` 的 QQ 群聊总结与历史检索插件（Yttrium / 钇）。
 
 ## 功能
