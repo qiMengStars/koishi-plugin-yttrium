@@ -21,11 +21,13 @@ export interface LlmSlotConfig {
   jsonMode?: JsonMode
   temperature?: number
   timeoutMs?: number
+  stream?: boolean
   extraBody?: Record<string, unknown>
 }
 
 export interface LlmConfig {
   default: Required<Pick<LlmSlotConfig, 'baseUrl' | 'apiKey' | 'model' | 'maxInputTokens' | 'jsonMode' | 'temperature' | 'timeoutMs'>> & {
+    stream?: boolean
     extraBody?: Record<string, unknown>
   }
   summary?: LlmSlotConfig
@@ -131,7 +133,8 @@ export const DEFAULT_CONFIG: YttriumConfig = {
       maxInputTokens: 32_000,
       jsonMode: 'auto',
       temperature: 0.3,
-      timeoutMs: 90_000,
+      timeoutMs: 180_000,
+      stream: true,
     },
     fallbacks: [],
   },

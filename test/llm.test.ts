@@ -190,4 +190,81 @@ describe('LlmClient', () => {
       failClient.chatCompletion({ messages: [{ role: 'user', content: 'hi' }] }),
     ).rejects.toThrow(/all 2 endpoints/)
   })
+
+  it('parses SSE streaming responses with fragmented content, tool_calls, and falls back on inline stream errors', async () => {
+    const encoder = new TextEncoder()
+    const sseBody = new ReadableStream<Uint8Array>({
+      start(controller) {
+        const chunks = [
+          'data: {"model":"stream-model","choices":[{"delta":{"content":"{\\"ok\\":"}}]}\n\n',
+          'data: {"choices":[{"delta":{"content":"true}","tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"search","arguments":"{\\"q\\":"}}]}}]}\n\n',
+          'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\\"hi\\"}"}}]}}],"usage":{"prompt_tokens":12,"completion_tokens":8,"total_tokens":20}}\n\n',
+          'data: [DONE]\n\n',
+        ]
+        for (const c of chunks) controller.enqueue(encoder.encode(c))
+        controller.close()
+      },
+    })
+
+    const client = new LlmClient({
+      config: {
+        default: {
+          ...DEFAULT_CONFIG.llm.default,
+          baseUrl: 'https://primary.example.com/v1',
+          apiKey: 'sk-1',
+          model: 'm1',
+          stream: true,
+        },
+      },
+      fetchFn: vi.fn(async (_url, init) => {
+        const body = JSON.parse(String(init?.body)) as { stream?: boolean }
+        expect(body.stream).toBe(true)
+        return new Response(sseBody, {
+          status: 200,
+          headers: { 'content-type': 'text/event-stream; charset=utf-8' },
+        })
+      }) as unknown as typeof fetch,
+    })
+
+    const res = await client.chatCompletion({ messages: [{ role: 'user', content: 'hi' }] })
+    expect(res.model).toBe('stream-model')
+    expect(res.content).toBe('{"ok":true}')
+    expect(res.toolCalls).toEqual([
+      { id: 'call_1', type: 'function', function: { name: 'search', arguments: '{"q":"hi"}' } },
+    ])
+    expect(res.usage.totalTokens).toBe(20)
+
+    // Inline SSE error chunk triggers automatic fallback to next endpoint
+    const fbClient = new LlmClient({
+      config: {
+        default: {
+          ...DEFAULT_CONFIG.llm.default,
+          baseUrl: 'https://primary.example.com/v1',
+          apiKey: 'sk-1',
+          model: 'm1',
+          stream: true,
+        },
+        fallbacks: [{ baseUrl: 'https://backup.example.com/v1', apiKey: 'sk-2', model: 'm2' }],
+      },
+      fetchFn: vi.fn(async (url) => {
+        if (String(url).includes('primary.example.com')) {
+          return new Response('data: {"error":{"message":"upstream overloaded"}}\n\n', {
+            status: 200,
+            headers: { 'content-type': 'text/event-stream' },
+          })
+        }
+        return new Response(
+          'data: {"model":"m2","choices":[{"delta":{"content":"{\\"ok\\":true}"}}]}\n\ndata: [DONE]\n\n',
+          { status: 200, headers: { 'content-type': 'text/event-stream' } },
+        )
+      }) as unknown as typeof fetch,
+    })
+    const fbRes = await fbClient.chatJson({
+      systemPrompt: 'sys',
+      userPrompt: 'usr',
+      validate: (raw) => raw as { ok: boolean },
+    })
+    expect(fbRes.model).toBe('m2')
+    expect(fbRes.data).toEqual({ ok: true })
+  })
 })

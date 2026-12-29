@@ -53,6 +53,7 @@ const LlmSlotOverrideSchema = Schema.object({
   jsonMode: Schema.union(['auto', 'json_object', 'prompt']).description('JSON 输出兼容模式'),
   temperature: Schema.number().min(0).max(2),
   timeoutMs: Schema.number().min(5000).max(300_000),
+  stream: Schema.boolean().description('使用 SSE 流式接收，避免中转站/CDN 对非流式长请求空闲超时'),
 })
 
 export const Config: Schema<YttriumConfig> = Schema.object({
@@ -65,7 +66,8 @@ export const Config: Schema<YttriumConfig> = Schema.object({
       jsonMode: Schema.union(['auto', 'json_object', 'prompt']).default(DEFAULT_CONFIG.llm.default.jsonMode),
       temperature: Schema.number().min(0).max(2).default(DEFAULT_CONFIG.llm.default.temperature),
       timeoutMs: Schema.number().min(5000).max(300_000).default(DEFAULT_CONFIG.llm.default.timeoutMs),
-    }).default(DEFAULT_CONFIG.llm.default),
+      stream: Schema.boolean().default(DEFAULT_CONFIG.llm.default.stream ?? true).description('使用 SSE 流式接收，避免中转站/CDN 对非流式长请求空闲超时'),
+    }).default({ ...DEFAULT_CONFIG.llm.default, stream: DEFAULT_CONFIG.llm.default.stream ?? true }),
     summary: LlmSlotOverrideSchema.description('可选：总结专用模型覆盖'),
     search: LlmSlotOverrideSchema.description('可选：检索专用模型覆盖'),
     fallbacks: Schema.array(LlmSlotOverrideSchema)
@@ -242,6 +244,12 @@ export function apply(ctx: Context, config: YttriumConfig): void {
     return { ok: false, message: formatGuildResolveError(target, resolved) }
   }
 
+  const formatCommandFailure = (label: string, err: unknown): string => {
+    const msg = err instanceof Error ? err.message : String(err)
+    logger.warn(`${label} failed: ${msg}`)
+    return `${label}失败：${msg.slice(0, 260)}`
+  }
+
   const sendImageFormat = config.render.imageFormat ?? 'webp'
   const sendPagesViaBot = async (
     bot: Bot,
@@ -295,14 +303,19 @@ export function apply(ctx: Context, config: YttriumConfig): void {
       return err instanceof Error ? err.message : String(err)
     }
 
-    const gen = await summaryPipeline.generate({
-      guildId: targetGuild.guildId,
-      from: win.from,
-      to: win.to,
-      reportType: 'manual',
-      createdBy: session.userId ?? null,
-      force: Boolean(options?.force),
-    })
+    let gen
+    try {
+      gen = await summaryPipeline.generate({
+        guildId: targetGuild.guildId,
+        from: win.from,
+        to: win.to,
+        reportType: 'manual',
+        createdBy: session.userId ?? null,
+        force: Boolean(options?.force),
+      })
+    } catch (err) {
+      return formatCommandFailure('总结生成', err)
+    }
 
     if (gen.skipped) {
       return `群「${targetGuild.displayName}」在 ${win.label} 仅 ${gen.totalMessages} 条消息（低于阈值 ${config.summary.minMessagesForSummary}），已跳过。如需强制生成请加 --force。`
@@ -392,14 +405,19 @@ export function apply(ctx: Context, config: YttriumConfig): void {
       }
     }
 
-    const result = await catchupService.generateCatchup({
-      guildId: targetGuild.guildId,
-      userId: session.userId,
-      from: win.from,
-      to: win.to,
-      tzOffsetMinutes: config.summary.tzOffsetMinutes,
-      force: Boolean(options?.force),
-    })
+    let result
+    try {
+      result = await catchupService.generateCatchup({
+        guildId: targetGuild.guildId,
+        userId: session.userId,
+        from: win.from,
+        to: win.to,
+        tzOffsetMinutes: config.summary.tzOffsetMinutes,
+        force: Boolean(options?.force),
+      })
+    } catch (err) {
+      return formatCommandFailure('个人补课', err)
+    }
 
     return `【${targetGuild.displayName} · 个人补课】\n${result.text}`
   })
@@ -679,12 +697,17 @@ export function apply(ctx: Context, config: YttriumConfig): void {
     const q = (question ?? '').trim()
     if (!q) return '请输入要检索的问题。'
 
-    const res = await agentSearch.search({
-      guildId: targetGuild.guildId,
-      question: q,
-      includeRecalled: Boolean(options?.recalled),
-      tzOffsetMinutes: config.summary.tzOffsetMinutes,
-    })
+    let res
+    try {
+      res = await agentSearch.search({
+        guildId: targetGuild.guildId,
+        question: q,
+        includeRecalled: Boolean(options?.recalled),
+        tzOffsetMinutes: config.summary.tzOffsetMinutes,
+      })
+    } catch (err) {
+      return formatCommandFailure('历史检索', err)
+    }
 
     const items = toSearchCardItems(res.evidenceMessages)
     const hasImages = items.some((i) => i.mediaSha256s.length > 0)

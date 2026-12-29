@@ -11,6 +11,7 @@ export interface ResolvedLlmSlot {
   jsonMode: JsonMode
   temperature: number
   timeoutMs: number
+  stream: boolean
   extraBody?: Record<string, unknown>
 }
 
@@ -85,6 +86,130 @@ interface OpenAiChatResponse {
   }
 }
 
+interface OpenAiStreamChunk {
+  model?: string
+  error?: { message?: string; code?: string | number } | string
+  choices?: Array<{
+    delta?: {
+      content?: string | null
+      tool_calls?: Array<{
+        index?: number
+        id?: string
+        type?: 'function'
+        function?: { name?: string; arguments?: string }
+      }>
+    }
+  }>
+  usage?: OpenAiChatResponse['usage']
+}
+
+function parseSseText(rawText: string, fallbackModel: string): ChatCompletionResponse {
+  const acc = createSseAccumulator(fallbackModel)
+  for (const line of rawText.split(/\r?\n/)) {
+    acc.feedLine(line)
+  }
+  return acc.finish()
+}
+
+function createSseAccumulator(fallbackModel: string) {
+  let model = fallbackModel
+  let sawChunk = false
+  const contentParts: string[] = []
+  const toolCallMap = new Map<number, { id: string; type: 'function'; function: { name: string; arguments: string } }>()
+  let usage: TokenUsage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 }
+
+  return {
+    feedLine(rawLine: string) {
+      const line = rawLine.trim()
+      if (!line.startsWith('data:')) return
+      const payload = line.slice(5).trim()
+      if (!payload || payload === '[DONE]') return
+      const chunk = JSON.parse(payload) as OpenAiStreamChunk
+      if (chunk.error) {
+        const msg =
+          typeof chunk.error === 'string'
+            ? chunk.error
+            : chunk.error.message ?? JSON.stringify(chunk.error)
+        throw new Error(`LLM stream error: ${msg}`)
+      }
+      sawChunk = true
+      if (chunk.model) model = chunk.model
+      if (chunk.usage) {
+        usage = {
+          promptTokens: Number(chunk.usage.prompt_tokens ?? usage.promptTokens),
+          completionTokens: Number(chunk.usage.completion_tokens ?? usage.completionTokens),
+          totalTokens: Number(chunk.usage.total_tokens ?? usage.totalTokens),
+          ...(chunk.usage.prompt_tokens_details?.cached_tokens !== undefined
+            ? { cachedTokens: Number(chunk.usage.prompt_tokens_details.cached_tokens) }
+            : {}),
+        }
+      }
+      const delta = chunk.choices?.[0]?.delta
+      if (typeof delta?.content === 'string') {
+        contentParts.push(delta.content)
+      }
+      if (Array.isArray(delta?.tool_calls)) {
+        for (const tc of delta.tool_calls) {
+          const idx = typeof tc.index === 'number' ? tc.index : 0
+          let entry = toolCallMap.get(idx)
+          if (!entry) {
+            entry = { id: '', type: 'function', function: { name: '', arguments: '' } }
+            toolCallMap.set(idx, entry)
+          }
+          if (tc.id) entry.id = tc.id
+          if (tc.function?.name) entry.function.name += tc.function.name
+          if (tc.function?.arguments) entry.function.arguments += tc.function.arguments
+        }
+      }
+    },
+    finish(): ChatCompletionResponse {
+      const toolCalls = [...toolCallMap.entries()]
+        .sort((a, b) => a[0] - b[0])
+        .map(([, v]) => v)
+      if (!sawChunk && contentParts.length === 0 && toolCalls.length === 0) {
+        throw new Error('LLM stream ended with empty response')
+      }
+      return {
+        content: contentParts.join(''),
+        toolCalls,
+        model,
+        usage,
+      }
+    },
+  }
+}
+
+async function parseSseResponse(res: Response, fallbackModel: string): Promise<ChatCompletionResponse> {
+  if (!res.body) {
+    return parseSseText(await res.text(), fallbackModel)
+  }
+  const reader = res.body.getReader()
+  const decoder = new TextDecoder('utf-8')
+  const acc = createSseAccumulator(fallbackModel)
+  let buffer = ''
+  try {
+    while (true) {
+      const { value, done } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      const lines = buffer.split(/\r?\n/)
+      buffer = lines.pop() ?? ''
+      for (const line of lines) {
+        acc.feedLine(line)
+      }
+    }
+    buffer += decoder.decode()
+    if (buffer) {
+      for (const line of buffer.split(/\r?\n/)) {
+        acc.feedLine(line)
+      }
+    }
+  } finally {
+    reader.releaseLock()
+  }
+  return acc.finish()
+}
+
 export function stripThinkingAndFences(raw: string): string {
   // Remove complete <think>...</think> blocks and any trailing unclosed <think>
   let text = raw.replace(/<think>[\s\S]*?<\/think>/gi, '').replace(/<think>[\s\S]*$/i, '').trim()
@@ -157,6 +282,7 @@ export class LlmClient {
       jsonMode: override?.jsonMode ?? base.jsonMode,
       temperature: override?.temperature ?? base.temperature,
       timeoutMs: override?.timeoutMs ?? base.timeoutMs,
+      stream: override?.stream ?? base.stream ?? true,
       extraBody:
         base.extraBody || override?.extraBody
           ? { ...(base.extraBody ?? {}), ...(override?.extraBody ?? {}) }
@@ -178,6 +304,7 @@ export class LlmClient {
         jsonMode: fb.jsonMode ?? primary.jsonMode,
         temperature: fb.temperature ?? primary.temperature,
         timeoutMs: fb.timeoutMs ?? primary.timeoutMs,
+        stream: fb.stream ?? primary.stream,
         extraBody:
           primary.extraBody || fb.extraBody
             ? { ...(primary.extraBody ?? {}), ...(fb.extraBody ?? {}) }
@@ -210,12 +337,20 @@ export class LlmClient {
       slot.jsonMode !== 'prompt' &&
       !(slot.jsonMode === 'auto' && this.noJsonFormatKeys.has(modelKey))
 
-    const runRequest = async (useJsonObject: boolean): Promise<{ ok: boolean; status: number; text: string }> => {
+    const runRequest = async (
+      useJsonObject: boolean,
+    ): Promise<
+      | { ok: true; response: ChatCompletionResponse }
+      | { ok: false; status: number; text: string }
+    > => {
       const body: Record<string, unknown> = {
         ...(slot.extraBody ?? {}),
         model: slot.model,
         messages: params.messages,
         temperature: slot.temperature,
+      }
+      if (slot.stream) {
+        body.stream = true
       }
       if (params.tools && params.tools.length > 0) {
         body.tools = params.tools
@@ -239,8 +374,40 @@ export class LlmClient {
           body: JSON.stringify(body),
           signal,
         })
+        if (!res.ok) {
+          const text = await res.text()
+          return { ok: false, status: res.status, text }
+        }
+        const ct = (res.headers.get('content-type') ?? '').toLowerCase()
+        if (ct.includes('text/event-stream')) {
+          return { ok: true, response: await parseSseResponse(res, slot.model) }
+        }
         const text = await res.text()
-        return { ok: res.ok, status: res.status, text }
+        if (text.trimStart().startsWith('data:')) {
+          return { ok: true, response: parseSseText(text, slot.model) }
+        }
+        const parsed = JSON.parse(text) as OpenAiChatResponse
+        const msg = parsed.choices?.[0]?.message
+        if (!msg) {
+          throw new Error('LLM response contained no choices[0].message')
+        }
+        const usage: TokenUsage = {
+          promptTokens: Number(parsed.usage?.prompt_tokens ?? 0),
+          completionTokens: Number(parsed.usage?.completion_tokens ?? 0),
+          totalTokens: Number(parsed.usage?.total_tokens ?? 0),
+          ...(parsed.usage?.prompt_tokens_details?.cached_tokens !== undefined
+            ? { cachedTokens: Number(parsed.usage.prompt_tokens_details.cached_tokens) }
+            : {}),
+        }
+        return {
+          ok: true,
+          response: {
+            content: typeof msg.content === 'string' ? msg.content : '',
+            toolCalls: Array.isArray(msg.tool_calls) ? msg.tool_calls : [],
+            model: parsed.model || slot.model,
+            usage,
+          },
+        }
       } finally {
         cleanup()
       }
@@ -261,28 +428,7 @@ export class LlmClient {
     if (!attempt.ok) {
       throw new Error(`LLM request failed (${attempt.status}): ${attempt.text.slice(0, 300)}`)
     }
-
-    const parsed = JSON.parse(attempt.text) as OpenAiChatResponse
-    const msg = parsed.choices?.[0]?.message
-    if (!msg) {
-      throw new Error('LLM response contained no choices[0].message')
-    }
-
-    const usage: TokenUsage = {
-      promptTokens: Number(parsed.usage?.prompt_tokens ?? 0),
-      completionTokens: Number(parsed.usage?.completion_tokens ?? 0),
-      totalTokens: Number(parsed.usage?.total_tokens ?? 0),
-      ...(parsed.usage?.prompt_tokens_details?.cached_tokens !== undefined
-        ? { cachedTokens: Number(parsed.usage.prompt_tokens_details.cached_tokens) }
-        : {}),
-    }
-
-    return {
-      content: typeof msg.content === 'string' ? msg.content : '',
-      toolCalls: Array.isArray(msg.tool_calls) ? msg.tool_calls : [],
-      model: parsed.model || slot.model,
-      usage,
-    }
+    return attempt.response
   }
 
   async chatCompletion(params: {
