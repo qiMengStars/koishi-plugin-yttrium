@@ -8,7 +8,8 @@ import { LlmClient } from './llm/client'
 import { SummaryPipeline } from './summary/pipeline'
 import { CatchupService } from './summary/catchup'
 import { FollowupService } from './summary/followup'
-import { AgenticSearchService } from './search/agent'
+import { AgenticSearchService, type PinnedQuoteTarget } from './search/agent'
+import { classifyUnifiedQuery, detectQuoteCommandAlias } from './search/router'
 import { executeFastSearch, parseSearchQuery } from './search/syntax'
 import {
   PuppeteerReportRenderer,
@@ -28,7 +29,7 @@ import { mountWebArchivePanel } from './web/server'
 import { formatGuildResolveError, resolveGuildTarget } from './utils/guild-resolver'
 import { parseTimeWindow } from './utils/time-window'
 import { formatTimeHm } from './summary/preprocess'
-import { sanitizeHttpUrl } from './utils/sanitize'
+import { formatMessageSemantics, sanitizeDisplayName, sanitizeHttpUrl } from './utils/sanitize'
 import {
   DEFAULT_CONFIG,
   type OneBotInternalLike,
@@ -182,6 +183,13 @@ function extractPlainQuestion(session: Session): string {
     .trim()
 }
 
+function formatDateTimeShort(ts: number, tzOffsetMinutes: number): string {
+  const d = new Date(ts + tzOffsetMinutes * 60_000)
+  const mm = String(d.getUTCMonth() + 1).padStart(2, '0')
+  const dd = String(d.getUTCDate()).padStart(2, '0')
+  return `${mm}-${dd} ${formatTimeHm(ts, tzOffsetMinutes)}`
+}
+
 export function apply(ctx: Context, config: YttriumConfig): void {
   const logger = ctx.logger('yttrium')
   const baseDir = ctx.baseDir || process.cwd()
@@ -215,18 +223,19 @@ export function apply(ctx: Context, config: YttriumConfig): void {
     repo,
     llm,
   })
+  const agentSearch = new AgenticSearchService({
+    iridium: ctx.iridium,
+    repo,
+    llm,
+    config: config.search,
+  })
   const followupService = new FollowupService({
     iridium: ctx.iridium,
     repo,
     llm,
     config: config.followup,
     tzOffsetMinutes: config.summary.tzOffsetMinutes,
-  })
-  const agentSearch = new AgenticSearchService({
-    iridium: ctx.iridium,
-    repo,
-    llm,
-    config: config.search,
+    agentSearch,
   })
   const renderer = new PuppeteerReportRenderer(() => ctx.puppeteer, config.render)
   const dispatcher = new ReportDispatcher({
@@ -270,6 +279,7 @@ export function apply(ctx: Context, config: YttriumConfig): void {
     target: DeliveryTarget,
     pages: RenderedPage[],
     headerText?: string,
+    quoteMsgId?: string,
   ): Promise<string[]> => {
     if (pages.length >= 2 && multiPageForward) {
       try {
@@ -289,20 +299,48 @@ export function apply(ctx: Context, config: YttriumConfig): void {
       }
     }
     const sentIds: string[] = []
-    for (const page of pages) {
+    for (let i = 0; i < pages.length; i += 1) {
+      const page = pages[i]
       const usePng = sendImageFormat === 'png' || (page.webp.length === 0 && page.png.length > 0)
       const imgEl = h.image(usePng ? page.png : page.webp, usePng ? 'image/png' : 'image/webp')
+      if (pages.length === 1 && i === 0 && quoteMsgId) {
+        try {
+          const res = await bot.sendMessage(
+            target.channelId,
+            [h.quote(quoteMsgId), imgEl],
+            target.guildId ?? undefined,
+          )
+          sentIds.push(...extractSentIds(res))
+          continue
+        } catch (err) {
+          logger.warn(
+            `native quote on single image failed (msgId=${quoteMsgId}), falling back to plain image: ${err instanceof Error ? err.message : String(err)}`,
+          )
+        }
+      }
       const res = await bot.sendMessage(target.channelId, imgEl, target.guildId ?? undefined)
       sentIds.push(...extractSentIds(res))
     }
     return sentIds
   }
 
+  const sendNativeQuoteMessage = async (
+    session: Session,
+    target: { msgId: string; seq: number; guildId: string; timestamp: number; senderName: string },
+    note?: string,
+  ): Promise<string[]> => {
+    const caption =
+      note?.trim() ||
+      `定位 #${target.seq}（${formatDateTimeShort(target.timestamp, config.summary.tzOffsetMinutes)} · ${target.senderName}）`
+    const sent = await session.send([h.quote(target.msgId), h.text(caption)])
+    return extractSentIds(sent)
+  }
+
   // Parent command: yttrium (enables `/help` & `/help yttrium` discovery via Bot)
   const rootCmd = ctx
-    .command('yttrium', '群聊总结与历史检索（Yttrium）', { authority })
+    .command('yttrium', '群聊总结与统一检索引用（Yttrium）', { authority })
     .usage(
-      '子指令：/日报(yttrium.summary)、/补课(yttrium.catchup)、/搜群(yttrium.search)、/问群(yttrium.ask)、/历史日报(yttrium.reports)、/导出日报(yttrium.export)。发送 /help <指令名> 查看详细参数。',
+      '日常使用：/日报(总结)、/补课(未读速读)、/问(统一查库/问答/引用，兼容 /问群 /引用 /定位)、/搜群(等同 /问 --fast)；引用日报或回答并 @Bot 可继续追问。低频：/历史日报、/导出日报。',
     )
   if (config.commands.enableShortAliases) rootCmd.alias('yt')
 
@@ -556,9 +594,59 @@ export function apply(ctx: Context, config: YttriumConfig): void {
     citedSeqs: number[]
     question: string
     answerText: string
+    pinnedQuote?: PinnedQuoteTarget
+    requestedMode?: SearchDisplayMode
   }): Promise<string | void> => {
-    const { session, vm, mode } = params
+    const { session, vm, mode, pinnedQuote, requestedMode } = params
     const sentIds: string[] = []
+    const canNativeQuote = Boolean(pinnedQuote && session.guildId && session.guildId === pinnedQuote.guildId)
+
+    const buildQuoteTarget = (pq: PinnedQuoteTarget) => ({
+      msgId: pq.msgId,
+      seq: pq.seq,
+      guildId: pq.guildId,
+      timestamp: pq.message.timestamp,
+      senderName: sanitizeDisplayName(
+        pq.message.senderSnapshot?.card,
+        pq.message.senderSnapshot?.nickname,
+        pq.message.user_id,
+        14,
+      ),
+    })
+
+    // Quote-only intent: send native QQ jump-quote directly (unless user explicitly requested another format)
+    if (
+      canNativeQuote &&
+      pinnedQuote &&
+      pinnedQuote.mode === 'quote_only' &&
+      (!requestedMode || requestedMode === 'auto')
+    ) {
+      try {
+        sentIds.push(...(await sendNativeQuoteMessage(session, buildQuoteTarget(pinnedQuote), pinnedQuote.note)))
+      } catch (err) {
+        logger.warn(
+          `native quote-only send failed (msgId=${pinnedQuote.msgId}): ${err instanceof Error ? err.message : String(err)}`,
+        )
+        const fallbackSent = await session.send(params.textFallback)
+        sentIds.push(...extractSentIds(fallbackSent))
+      }
+      if (sentIds.length > 0) {
+        repo.recordDelivery({
+          kind: 'search',
+          refId: vm.id,
+          sourceGuildId: vm.guildId,
+          targetGuildId: session.guildId ?? null,
+          targetChannelId: session.channelId ?? vm.guildId,
+          sentMsgIds: sentIds,
+          context: {
+            question: params.question,
+            answer: params.answerText,
+            citedSeqs: params.citedSeqs,
+          },
+        })
+      }
+      return
+    }
 
     if (mode === 'html') {
       const mediaMap = await collectSearchMediaDataUris(vm, ctx.iridium)
@@ -589,8 +677,19 @@ export function apply(ctx: Context, config: YttriumConfig): void {
           target,
           pages,
           `${vm.guildName} · ${vm.query}（共 ${pages.length} 页）`,
+          canNativeQuote && pinnedQuote ? pinnedQuote.msgId : undefined,
         )),
       )
+      // For multi-page cards, attach one compact native QQ quote beneath the forward bundle
+      if (canNativeQuote && pinnedQuote && pages.length >= 2) {
+        try {
+          sentIds.push(...(await sendNativeQuoteMessage(session, buildQuoteTarget(pinnedQuote), pinnedQuote.note)))
+        } catch (err) {
+          logger.warn(
+            `native quote attachment failed (msgId=${pinnedQuote.msgId}): ${err instanceof Error ? err.message : String(err)}`,
+          )
+        }
+      }
       // Optionally append clickable plain URLs beneath image cards when links exist
       if (vm.clickableLinks.length > 0) {
         const linkLines = vm.clickableLinks
@@ -610,9 +709,31 @@ export function apply(ctx: Context, config: YttriumConfig): void {
       )
       const sent = await session.send(fragment)
       sentIds.push(...extractSentIds(sent))
+      if (canNativeQuote && pinnedQuote) {
+        try {
+          sentIds.push(...(await sendNativeQuoteMessage(session, buildQuoteTarget(pinnedQuote), pinnedQuote.note)))
+        } catch (err) {
+          logger.warn(
+            `native quote attachment failed (msgId=${pinnedQuote.msgId}): ${err instanceof Error ? err.message : String(err)}`,
+          )
+        }
+      }
     } else {
-      const sent = await session.send(params.textFallback)
-      sentIds.push(...extractSentIds(sent))
+      if (canNativeQuote && pinnedQuote) {
+        try {
+          const sent = await session.send([h.quote(pinnedQuote.msgId), h.text(params.textFallback)])
+          sentIds.push(...extractSentIds(sent))
+        } catch (err) {
+          logger.warn(
+            `native quote on text failed (msgId=${pinnedQuote.msgId}): ${err instanceof Error ? err.message : String(err)}`,
+          )
+          const sent = await session.send(params.textFallback)
+          sentIds.push(...extractSentIds(sent))
+        }
+      } else {
+        const sent = await session.send(params.textFallback)
+        sentIds.push(...extractSentIds(sent))
+      }
     }
 
     if (sentIds.length > 0) {
@@ -632,26 +753,21 @@ export function apply(ctx: Context, config: YttriumConfig): void {
     }
   }
 
-  // Command: yttrium.search (zero LLM, fast orthogonal syntax)
-  const searchCmd = ctx
-    .command('yttrium.search <query:text>', '快捷正交历史检索（零 LLM）', { authority })
-    .option('guild', '-g <target:string> 目标群号、群名或别名')
-    .option('limit', '-n <count:number> 返回条数')
-    .option('image', '--image 强制长图输出')
-    .option('forward', '--forward 强制合并转发输出')
-    .option('text', '--text 强制纯文本输出')
-    .option('html', '--html 导出单页 HTML')
-    .option('recalled', '--recalled 包含已撤回消息')
-    .option('bot', '--bot 包含机器人消息')
-  if (config.commands.enableChineseAliases) searchCmd.alias('搜群')
-  if (config.commands.enableShortAliases) searchCmd.alias('yt.search')
-
-  searchCmd.action(async ({ session, options }, rawQuery) => {
-    if (!session || !session.bot) return
-    const targetGuild = resolveGuildForSession(options?.guild, session)
-    if (!targetGuild.ok) return targetGuild.message
-
-    const parsed = parseSearchQuery(rawQuery ?? '', {
+  const runFastSearchAndSend = async (
+    session: Session,
+    targetGuild: { guildId: string; displayName: string },
+    rawQuery: string,
+    options?: {
+      limit?: number
+      image?: boolean
+      forward?: boolean
+      text?: boolean
+      html?: boolean
+      recalled?: boolean
+      bot?: boolean
+    },
+  ): Promise<string | void> => {
+    const parsed = parseSearchQuery(rawQuery, {
       now: Date.now(),
       tzOffsetMinutes: config.summary.tzOffsetMinutes,
     })
@@ -699,7 +815,7 @@ export function apply(ctx: Context, config: YttriumConfig): void {
       id: `srch_${targetGuild.guildId}_${crypto.randomBytes(3).toString('hex')}`,
       guildId: targetGuild.guildId,
       guildName: targetGuild.displayName,
-      query: rawQuery ?? '',
+      query: rawQuery,
       subtitle: `全库共命中 ${res.total} 条（展示 ${items.length} 条）`,
       totalMatched: res.total,
       highlightTerms: parsed.highlightTerms,
@@ -723,21 +839,48 @@ export function apply(ctx: Context, config: YttriumConfig): void {
       mode,
       textFallback,
       citedSeqs: items.map((i) => i.seq),
-      question: rawQuery ?? '',
+      question: rawQuery,
       answerText: textFallback,
+      requestedMode: requested,
     })
-  })
+  }
 
-  // Command: yttrium.ask (Natural-language Agentic Search, 3-tier progressive recall)
-  const askCmd = ctx
-    .command('yttrium.ask <question:text>', '自然语言全库历史考古（Agentic Search）', { authority })
+  // Command: yttrium.search (zero LLM, fast orthogonal syntax — alias to /问 --fast)
+  const searchCmd = ctx
+    .command('yttrium.search <query:text>', '零 LLM 极速查原话列表（等同 /问 --fast）', { authority })
     .option('guild', '-g <target:string> 目标群号、群名或别名')
+    .option('limit', '-n <count:number> 返回条数')
     .option('image', '--image 强制长图输出')
     .option('forward', '--forward 强制合并转发输出')
     .option('text', '--text 强制纯文本输出')
     .option('html', '--html 导出单页 HTML')
     .option('recalled', '--recalled 包含已撤回消息')
-  if (config.commands.enableChineseAliases) askCmd.alias('问群')
+    .option('bot', '--bot 包含机器人消息')
+  if (config.commands.enableChineseAliases) searchCmd.alias('搜群')
+  if (config.commands.enableShortAliases) searchCmd.alias('yt.search')
+
+  searchCmd.action(async ({ session, options }, rawQuery) => {
+    if (!session || !session.bot) return
+    const targetGuild = resolveGuildForSession(options?.guild, session)
+    if (!targetGuild.ok) return targetGuild.message
+    return runFastSearchAndSend(session, targetGuild, rawQuery ?? '', options)
+  })
+
+  // Unified command: yttrium.ask (direct #seq quote + fast syntax + Agentic Search + native QQ quote)
+  const askCmd = ctx
+    .command('yttrium.ask <question:text>', '统一群聊检索、自然语言问答与原生消息引用', { authority })
+    .option('guild', '-g <target:string> 目标群号、群名或别名')
+    .option('limit', '-n <count:number> 快检索返回条数')
+    .option('fast', '--fast 强制走零 LLM 极速检索')
+    .option('image', '--image 强制长图输出')
+    .option('forward', '--forward 强制合并转发输出')
+    .option('text', '--text 强制纯文本输出')
+    .option('html', '--html 导出单页 HTML')
+    .option('recalled', '--recalled 包含已撤回消息')
+    .option('bot', '--bot 快检索包含机器人消息')
+  if (config.commands.enableChineseAliases) {
+    askCmd.alias('问').alias('问群').alias('引用').alias('定位')
+  }
   if (config.commands.enableShortAliases) askCmd.alias('yt.ask')
 
   askCmd.action(async ({ session, options }, question) => {
@@ -746,15 +889,109 @@ export function apply(ctx: Context, config: YttriumConfig): void {
     if (!targetGuild.ok) return targetGuild.message
 
     const q = (question ?? '').trim()
-    if (!q) return '请输入要检索的问题。'
+    if (!q) return '请输入要检索、提问或引用的内容（支持 #消息编号、from:关键词 或自然语言）。'
+
+    const route = classifyUnifiedQuery(q, {
+      forceFast: Boolean(options?.fast),
+      preferQuoteOnly: detectQuoteCommandAlias(session.content),
+    })
+
+    if (route.kind === 'direct_quote') {
+      const probe = ctx.iridium.getContextWindow({ seq: route.seq }, 0, 0, {
+        includeRecalled: true,
+        includeBot: true,
+        expand: { senderSnapshot: true, media: true, reactions: true, reply: true },
+      })
+      const msg = probe.find((m) => m.seq === route.seq)
+      if (!msg || msg.guild_id !== targetGuild.guildId) {
+        return `未在「${targetGuild.displayName}」找到消息 #${route.seq}。`
+      }
+      if (msg.recalled && !options?.recalled) {
+        return `消息 #${route.seq} 已被撤回，如需强制引用请加 --recalled。`
+      }
+      const senderName = sanitizeDisplayName(
+        msg.senderSnapshot?.card,
+        msg.senderSnapshot?.nickname,
+        msg.user_id,
+        14,
+      )
+      const timeLabel = formatDateTimeShort(msg.timestamp, config.summary.tzOffsetMinutes)
+      const preview = formatMessageSemantics(msg)
+      if (!session.guildId || session.guildId !== targetGuild.guildId) {
+        return `原生 QQ 引用仅限在目标群内发出。\n[${timeLabel} · ${senderName} #${msg.seq}] ${preview}`
+      }
+      if (!msg.msg_id) {
+        return `消息 #${route.seq} 缺少原生消息 ID，无法发起引用。\n[${timeLabel} · ${senderName} #${msg.seq}] ${preview}`
+      }
+      const sentIds = await sendNativeQuoteMessage(
+        session,
+        {
+          msgId: String(msg.msg_id),
+          seq: msg.seq,
+          guildId: msg.guild_id,
+          timestamp: msg.timestamp,
+          senderName,
+        },
+        route.note,
+      )
+      if (sentIds.length > 0) {
+        repo.recordDelivery({
+          kind: 'search',
+          refId: `qt_${targetGuild.guildId}_${msg.seq}`,
+          sourceGuildId: targetGuild.guildId,
+          targetGuildId: session.guildId,
+          targetChannelId: session.channelId ?? targetGuild.guildId,
+          sentMsgIds: sentIds,
+          context: {
+            question: q,
+            answer: `[${timeLabel} · ${senderName} #${msg.seq}] ${preview}`,
+            citedSeqs: [msg.seq],
+          },
+        })
+      }
+      return
+    }
+
+    if (route.kind === 'fast_syntax') {
+      return runFastSearchAndSend(session, targetGuild, route.query, options)
+    }
+
+    // Load quoted normal group message as seed context when invoking /问 while replying to a message
+    let contextHint:
+      | {
+          quotedMessage?: ReturnType<typeof ctx.iridium.getContextWindow>[number]
+          seedMessages?: ReturnType<typeof ctx.iridium.getContextWindow>
+          preferQuoteOnly?: boolean
+        }
+      | undefined
+    const quoteMsgId = session.quote?.id ? String(session.quote.id) : undefined
+    if (quoteMsgId && session.guildId === targetGuild.guildId) {
+      const win = ctx.iridium.getContextWindow({ guildId: targetGuild.guildId, msgId: quoteMsgId }, 3, 3, {
+        includeRecalled: Boolean(options?.recalled),
+        expand: { senderSnapshot: true, media: true, reactions: true, reply: true },
+      })
+      const guildWin = win.filter((m) => m.guild_id === targetGuild.guildId)
+      const quotedMessage = guildWin.find((m) => String(m.msg_id) === quoteMsgId)
+      if (guildWin.length > 0) {
+        contextHint = {
+          quotedMessage,
+          seedMessages: guildWin,
+          preferQuoteOnly: route.quoteOnlyHint,
+        }
+      }
+    }
+    if (!contextHint && route.quoteOnlyHint) {
+      contextHint = { preferQuoteOnly: true }
+    }
 
     let res
     try {
       res = await agentSearch.search({
         guildId: targetGuild.guildId,
-        question: q,
+        question: route.question,
         includeRecalled: Boolean(options?.recalled),
         tzOffsetMinutes: config.summary.tzOffsetMinutes,
+        contextHint,
       })
     } catch (err) {
       return formatCommandFailure('历史检索', err)
@@ -777,7 +1014,7 @@ export function apply(ctx: Context, config: YttriumConfig): void {
       id: `ask_${targetGuild.guildId}_${crypto.randomBytes(3).toString('hex')}`,
       guildId: targetGuild.guildId,
       guildName: targetGuild.displayName,
-      query: q,
+      query: route.question,
       subtitle: `检索 ${res.roundsUsed} 轮 · 证据 ${items.length} 条`,
       answer: res.answer,
       totalMatched: items.length,
@@ -794,17 +1031,22 @@ export function apply(ctx: Context, config: YttriumConfig): void {
       mode,
       textFallback: res.answer,
       citedSeqs: res.citedSeqs,
-      question: q,
+      question: route.question,
       answerText: res.answer,
+      pinnedQuote: res.pinnedQuote,
+      requestedMode: requested,
     })
   })
 
-  // Quote-reply multi-turn follow-up middleware
+  // Quote-reply multi-turn follow-up middleware (unified on AgenticSearchService + rich cards)
   ctx.middleware(async (session, next) => {
     const quoteMsgId = session.quote?.id ? String(session.quote.id) : undefined
     if (!quoteMsgId) return next()
 
     const question = extractPlainQuestion(session)
+    // Never hijack explicit slash commands typed while quoting a bot report/answer
+    if (question.startsWith('/')) return next()
+
     const delivery = followupService.findTriggerDelivery({
       isDirect: Boolean(session.isDirect),
       quoteMsgId,
@@ -827,6 +1069,47 @@ export function apply(ctx: Context, config: YttriumConfig): void {
 
     try {
       const res = await followupService.answerFollowup({ delivery, question })
+      if (res.agentResult) {
+        const resolved = resolveGuildTarget(res.sourceGuildId, ctx.iridium, config.guildAliases)
+        const guildName = resolved.status === 'matched' ? resolved.displayName : res.sourceGuildId
+        const items = toSearchCardItems(res.agentResult.evidenceMessages)
+        const hasImages = items.some((i) => i.mediaSha256s.length > 0)
+        const isLinkOrFileHeavy = res.agentResult.clickableLinks.length >= 3
+        const mode = chooseSearchDisplayMode({
+          requested: 'auto',
+          kind: 'ask',
+          answerLength: res.answer.length,
+          itemCount: items.length,
+          hasImages,
+          isLinkOrFileHeavy,
+        })
+        const vm: SearchCardViewModel = {
+          id: `fu_${res.sourceGuildId}_${crypto.randomBytes(3).toString('hex')}`,
+          guildId: res.sourceGuildId,
+          guildName,
+          query: question,
+          subtitle: `追问检索 ${res.agentResult.roundsUsed} 轮 · 证据 ${items.length} 条`,
+          answer: res.answer,
+          totalMatched: items.length,
+          highlightTerms: res.agentResult.highlightTerms,
+          items: mode === 'image' ? items.slice(0, config.search.defaultCardMaxItems) : items,
+          clickableLinks: res.agentResult.clickableLinks,
+          tzOffsetMinutes: config.summary.tzOffsetMinutes,
+          createdAt: Date.now(),
+        }
+        return await sendSearchOutput({
+          session,
+          vm,
+          mode,
+          textFallback: res.answer,
+          citedSeqs: res.citedSeqs,
+          question,
+          answerText: res.answer,
+          pinnedQuote: res.pinnedQuote,
+          requestedMode: 'auto',
+        })
+      }
+
       const sent = await session.send(res.answer)
       const sentIds = extractSentIds(sent)
       if (sentIds.length > 0) {
@@ -976,7 +1259,7 @@ export { YttriumRepository } from './db/repository'
 export { LlmClient, stripThinkingAndFences } from './llm/client'
 export { SummaryPipeline } from './summary/pipeline'
 export { CatchupService } from './summary/catchup'
-export { FollowupService } from './summary/followup'
+export { FollowupService, selectRelevantReportAnchors } from './summary/followup'
 export {
   buildCollisionSafeNameMap,
   detectRepetitiveSpamUsers,
@@ -1011,6 +1294,7 @@ export {
 } from './render/search-card'
 export { buildImagePagesForwardFragment, buildMergedForwardFragment } from './delivery/forward'
 export { AgenticSearchService } from './search/agent'
+export { classifyUnifiedQuery, detectQuoteCommandAlias } from './search/router'
 export { executeFastSearch, parseSearchQuery, tokenizeQuery } from './search/syntax'
 export {
   MIN_WEB_TOKEN_LENGTH,

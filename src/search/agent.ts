@@ -11,6 +11,22 @@ import {
 } from '../utils/sanitize'
 import { formatTimeHm, totalReactionCount } from '../summary/preprocess'
 
+export interface PinnedQuoteTarget {
+  seq: number
+  msgId: string
+  guildId: string
+  mode: 'quote_only' | 'attach'
+  note?: string
+  message: EnrichedMessage
+}
+
+export interface AgentSearchContextHint {
+  priorSummary?: string
+  seedMessages?: EnrichedMessage[]
+  quotedMessage?: EnrichedMessage
+  preferQuoteOnly?: boolean
+}
+
 export interface AgentSearchInput {
   guildId: string
   question: string
@@ -18,6 +34,7 @@ export interface AgentSearchInput {
   tzOffsetMinutes?: number
   now?: number
   signal?: AbortSignal
+  contextHint?: AgentSearchContextHint
 }
 
 export interface AgentSearchResult {
@@ -28,6 +45,7 @@ export interface AgentSearchResult {
   clickableLinks: Array<{ url: string; domain: string; title: string | null }>
   citedSeqs: number[]
   highlightTerms: string[]
+  pinnedQuote?: PinnedQuoteTarget
 }
 
 const STATIC_AGENT_SYSTEM_PROMPT = `你是群聊历史考古与检索助手「Yttrium（钇）」。你拥有对本地 Iridium 群聊全量数据库的只读检索工具。
@@ -36,8 +54,12 @@ const STATIC_AGENT_SYSTEM_PROMPT = `你是群聊历史考古与检索助手「Yt
 1. 本地数据库扫描 100% 全量、全时间段无限制；每次返回结果只包含分布统计与精选样本。如果 total 很大，请根据 byMonth / byUser 缩小筛选条件后再精准查阅。
 2. 先查 searchTopics（语义话题/黑话索引）和 getGroupEvents；如果用户问的是模糊事件、记不清关键词（如“吵得很凶/最搞笑的那次”），请调用 findHotWindows 定位消息暴涨或高赞爆发时段，再调用 getContext 查看原话。
 3. 遇到人名先用 resolveUser 反查历史曾用名对应的 QQ 号；需要前后文时调用 getContext / getReplyChain / getForwardTree。
-4. 回答必须严格基于真实证据：引用关键消息时附上 [YYYY-MM-DD HH:mm · 发言人] 和消息编号 #seq。
-5. 若查遍后仍未找到，必须诚实说明“未在本地记录中找到相关内容”，严禁编造或臆测。`
+4. 如果用户附带了【引用上下文线索】，请把其中的日报摘要/上一轮问答/预加载消息当作初始线索；若线索未覆盖用户所问的话题、锚点或更早历史，必须主动调用 getContext / searchMessages / resolveUser 继续检索，不要因为预加载线索被截断就放弃回答。
+5. 当用户希望直接引用/定位某条原始消息（如“引用原消息”“把那句引出来”）或答案核心聚焦在某一条决定性原消息上时，请先核实目标消息属于当前群，再调用 pinQuote(seq, mode, note?)：
+   - 仅当用户主要想发一条 QQ 原生引用跳回原话时使用 mode="quote_only"；
+   - 在给出完整回答的同时顺手附上跳转引用时使用 mode="attach"。
+6. 回答必须严格基于真实证据：引用关键消息时附上 [YYYY-MM-DD HH:mm · 发言人] 和消息编号 #seq。
+7. 若查遍后仍未找到，必须诚实说明“未在本地记录中找到相关内容”，严禁编造或臆测。`
 
 const AGENT_TOOLS: ToolDefinition[] = [
   {
@@ -192,6 +214,26 @@ const AGENT_TOOLS: ToolDefinition[] = [
       },
     },
   },
+  {
+    type: 'function',
+    function: {
+      name: 'pinQuote',
+      description: '锁定当前群内一条已核实的历史消息用于发出 QQ 原生引用跳转气泡',
+      parameters: {
+        type: 'object',
+        properties: {
+          seq: { type: 'number', description: '目标消息编号 #seq' },
+          mode: {
+            type: 'string',
+            enum: ['quote_only', 'attach'],
+            description: 'quote_only=仅发原生引用跳转消息，attach=随完整回答附带原生引用气泡',
+          },
+          note: { type: 'string', description: '可选的简短引用说明（不超过 60 字）' },
+        },
+        required: ['seq'],
+      },
+    },
+  },
 ]
 
 function mergeUsage(a: TokenUsage, b: TokenUsage): TokenUsage {
@@ -256,6 +298,7 @@ export class AgenticSearchService {
     const seenMessages = new Map<number, EnrichedMessage>()
     const seenLinks = new Map<string, { url: string; domain: string; title: string | null }>()
     const highlightTerms = new Set<string>()
+    let pinnedQuote: PinnedQuoteTarget | undefined
 
     const trackMessages = (msgs: EnrichedMessage[]) => {
       for (const m of msgs) {
@@ -268,6 +311,13 @@ export class AgenticSearchService {
         if (!safeUrl || seenLinks.has(safeUrl)) continue
         seenLinks.set(safeUrl, { url: safeUrl, domain: l.domain, title: l.title })
       }
+    }
+
+    if (input.contextHint?.quotedMessage && input.contextHint.quotedMessage.guild_id === input.guildId) {
+      trackMessages([input.contextHint.quotedMessage])
+    }
+    if (input.contextHint?.seedMessages?.length) {
+      trackMessages(input.contextHint.seedMessages.filter((m) => m.guild_id === input.guildId))
     }
 
     const executeTool = (name: string, rawArgs: string): unknown => {
@@ -485,17 +535,93 @@ export class AgenticSearchService {
           }
         }
 
+        case 'pinQuote': {
+          const seq = typeof args.seq === 'number' ? Math.trunc(args.seq) : 0
+          if (seq <= 0) {
+            return { error: 'Invalid seq' }
+          }
+          let msg = seenMessages.get(seq)
+          if (!msg) {
+            const probe = iridium.getContextWindow({ seq }, 0, 0, {
+              includeRecalled,
+              includeBot: true,
+              expand: { senderSnapshot: true, media: true, reactions: true, reply: true },
+            })
+            msg = probe.find((m) => m.seq === seq)
+          }
+          if (!msg || msg.guild_id !== input.guildId) {
+            return { error: 'Access denied or message not found in target guild' }
+          }
+          if (!includeRecalled && msg.recalled) {
+            return { error: 'Message was recalled' }
+          }
+          if (!msg.msg_id || !String(msg.msg_id).trim()) {
+            return { error: 'Message has no native msg_id' }
+          }
+          trackMessages([msg])
+          const note =
+            typeof args.note === 'string' && args.note.trim()
+              ? truncateGraphemes(args.note.trim(), 60)
+              : undefined
+          const mode: 'quote_only' | 'attach' =
+            args.mode === 'quote_only' || input.contextHint?.preferQuoteOnly ? 'quote_only' : 'attach'
+          pinnedQuote = {
+            seq: msg.seq,
+            msgId: String(msg.msg_id),
+            guildId: msg.guild_id,
+            mode,
+            note,
+            message: msg,
+          }
+          return {
+            ok: true,
+            seq: msg.seq,
+            mode,
+            sender: sanitizeDisplayName(msg.senderSnapshot?.card, msg.senderSnapshot?.nickname, msg.user_id, 14),
+            time: formatDateTime(msg.timestamp, tzOffset),
+            preview: truncateGraphemes(formatMessageSemantics(msg), 120),
+          }
+        }
+
         default:
           return { error: `Unknown tool: ${name}` }
       }
     }
+
+    const hintParts: string[] = []
+    if (input.contextHint?.priorSummary?.trim()) {
+      hintParts.push(input.contextHint.priorSummary.trim())
+    }
+    if (input.contextHint?.quotedMessage && input.contextHint.quotedMessage.guild_id === input.guildId) {
+      const qm = compactMsg(input.contextHint.quotedMessage, tzOffset)
+      hintParts.push(`【当前引用的消息】#${qm.seq} [${qm.time} · ${qm.sender}] ${qm.text}`)
+    }
+    const seedRows = (input.contextHint?.seedMessages ?? [])
+      .filter((m) => m.guild_id === input.guildId)
+      .slice(0, 40)
+    if (seedRows.length > 0) {
+      const seedLines = seedRows.map((m) => {
+        const cm = compactMsg(m, tzOffset)
+        return `[#${cm.seq} ${cm.time} · ${cm.sender}] ${cm.text}`
+      })
+      hintParts.push(`【预加载原始消息线索】\n${seedLines.join('\n')}`)
+    }
+
+    const userParts = [`当前时间：${formatDateTime(now, tzOffset)}`, `目标群号：${input.guildId}`]
+    if (hintParts.length > 0) {
+      userParts.push(`【引用上下文线索】\n${hintParts.join('\n\n')}`)
+    }
+    if (input.contextHint?.preferQuoteOnly) {
+      userParts.push('【输出倾向】用户希望直接原生引用/定位最匹配的原消息（请找到并核实后调用 pinQuote(mode="quote_only")）。')
+    }
+    userParts.push(`用户问题：${input.question.trim()}`)
 
     // Keep static system prompt first to maximize cross-vendor prefix cache hits
     const messages: ChatMessage[] = [
       { role: 'system', content: STATIC_AGENT_SYSTEM_PROMPT },
       {
         role: 'user',
-        content: `当前时间：${formatDateTime(now, tzOffset)}\n目标群号：${input.guildId}\n用户问题：${input.question.trim()}`,
+        content: userParts.join('\n\n'),
       },
     ]
 
@@ -563,14 +689,25 @@ export class AgenticSearchService {
             .sort((a, b) => b.timestamp - a.timestamp || b.seq - a.seq)
             .slice(0, config.defaultCardMaxItems)
 
+    const finalCitedSeqs = citedSeqs.length > 0 ? [...citedSeqs] : evidenceMessages.map((m) => m.seq)
+    if (pinnedQuote) {
+      if (!evidenceMessages.some((m) => m.seq === pinnedQuote!.seq)) {
+        evidenceMessages.unshift(pinnedQuote.message)
+      }
+      if (!finalCitedSeqs.includes(pinnedQuote.seq)) {
+        finalCitedSeqs.unshift(pinnedQuote.seq)
+      }
+    }
+
     return {
       answer,
       roundsUsed,
       totalUsage,
       evidenceMessages,
       clickableLinks: [...seenLinks.values()].slice(0, 10),
-      citedSeqs: citedSeqs.length > 0 ? citedSeqs : evidenceMessages.map((m) => m.seq),
+      citedSeqs: finalCitedSeqs,
       highlightTerms: [...highlightTerms].slice(0, 8),
+      ...(pinnedQuote ? { pinnedQuote } : {}),
     }
   }
 }

@@ -10,6 +10,8 @@ import { YttriumRepository } from '../src/db/repository'
 import { LlmClient } from '../src/llm/client'
 import { executeFastSearch, parseSearchQuery, tokenizeQuery } from '../src/search/syntax'
 import { AgenticSearchService } from '../src/search/agent'
+import { classifyUnifiedQuery, detectQuoteCommandAlias } from '../src/search/router'
+import { FollowupService, selectRelevantReportAnchors } from '../src/summary/followup'
 import {
   buildSearchPageHtml,
   buildSearchStandaloneHtml,
@@ -20,6 +22,7 @@ import {
   DEFAULT_CONFIG,
   type EnrichedMessage,
   type IridiumServiceApi,
+  type ReportViewModel,
   type SearchCardViewModel,
 } from '../src/types'
 
@@ -493,6 +496,341 @@ describe('Phase 3 search & adaptive presentation', () => {
     expect(toolOutputs.join('\n')).not.toContain('secret from guild 2002')
     expect(toolOutputs.join('\n')).toContain('Access denied')
     expect(toolOutputs.join('\n')).toContain('nested child secret clue')
+    db.close()
+  })
+
+  it('classifies unified queries, quote aliases, and bare numeric questions accurately', () => {
+    expect(classifyUnifiedQuery('#86213')).toEqual({ kind: 'direct_quote', seq: 86213 })
+    expect(classifyUnifiedQuery('#86213 找到了')).toEqual({
+      kind: 'direct_quote',
+      seq: 86213,
+      note: '找到了',
+    })
+    expect(classifyUnifiedQuery('引用 86213 找到了')).toEqual({
+      kind: 'direct_quote',
+      seq: 86213,
+      note: '找到了',
+    })
+    expect(classifyUnifiedQuery('86213')).toEqual({ kind: 'direct_quote', seq: 86213 })
+    expect(classifyUnifiedQuery('86213 原话', { preferQuoteOnly: true })).toEqual({
+      kind: 'direct_quote',
+      seq: 86213,
+      note: '原话',
+    })
+    // Bare number followed by question text must NOT become a direct quote
+    expect(classifyUnifiedQuery('100 块钱够不够')).toEqual({
+      kind: 'agent',
+      question: '100 块钱够不够',
+      quoteOnlyHint: false,
+    })
+    expect(classifyUnifiedQuery('from:Alice domain:github.com')).toEqual({
+      kind: 'fast_syntax',
+      query: 'from:Alice domain:github.com',
+    })
+    expect(classifyUnifiedQuery('没用的东西', { forceFast: true })).toEqual({
+      kind: 'fast_syntax',
+      query: '没用的东西',
+    })
+    expect(classifyUnifiedQuery('沉汐酱汁的 我是个没用的东西 原始消息引用')).toEqual({
+      kind: 'agent',
+      question: '沉汐酱汁的 我是个没用的东西 原始消息引用',
+      quoteOnlyHint: true,
+    })
+    expect(classifyUnifiedQuery('没用的东西', { preferQuoteOnly: true })).toEqual({
+      kind: 'agent',
+      question: '没用的东西',
+      quoteOnlyHint: true,
+    })
+
+    expect(detectQuoteCommandAlias('<quote id="1"/><at id="2"/> /引用 没用的东西')).toBe(true)
+    expect(detectQuoteCommandAlias('定位 86213')).toBe(true)
+    expect(detectQuoteCommandAlias('/问 没用的东西')).toBe(false)
+  })
+
+  it('selects relevant topic anchors instead of truncating to the first two topics', () => {
+    const topics = Array.from({ length: 20 }, (_, i) => {
+      const idx = i + 1
+      if (idx === 18) {
+        return {
+          index: 18,
+          title: '沉汐酱汁的深夜倾诉',
+          summary: '深夜自认没用的东西、缺乏安全感。',
+          heatScore: 40,
+          participantCount: 3,
+          messageCount: 30,
+          startTs: 1_700_000_000_000 + idx * 1000,
+          endTs: 1_700_000_000_500 + idx * 1000,
+          tags: ['倾诉', '情绪'],
+          anchors: [86050, 86091, 86213],
+          quotes: [],
+          links: [],
+          media: [],
+        }
+      }
+      return {
+        index: idx,
+        title: `普通话题 ${idx}`,
+        summary: `讨论日常闲聊 ${idx}`,
+        heatScore: 20,
+        participantCount: 2,
+        messageCount: 10,
+        startTs: 1_700_000_000_000 + idx * 1000,
+        endTs: 1_700_000_000_500 + idx * 1000,
+        tags: ['闲聊'],
+        anchors: [82000 + idx * 10, 82001 + idx * 10],
+        quotes: [],
+        links: [],
+        media: [],
+      }
+    })
+
+    const vm: ReportViewModel = {
+      id: 'rpt_20',
+      guildId: '1001',
+      guildName: '月池塘',
+      guildAvatarSha256: null,
+      reportType: 'daily',
+      periodFrom: 1_700_000_000_000,
+      periodTo: 1_700_000_100_000,
+      dateLabel: '2026-12-30',
+      title: '测试日报',
+      overview: '总览',
+      stats: {
+        totalMessages: 500,
+        activeUsers: 10,
+        topicCount: 20,
+        mediaCount: 0,
+        linkCount: 0,
+        forwardCount: 0,
+        fileCount: 0,
+        hourlyDistribution: Array(24).fill(0),
+        topSpeakers: [],
+        eventCounts: {},
+      },
+      topics,
+      misc: [],
+      model: 'test',
+      tzOffsetMinutes: 480,
+      createdAt: 1_700_000_100_000,
+      createdBy: null,
+    }
+
+    expect(selectRelevantReportAnchors(vm, '沉汐酱汁的 我是个没用的东西 原始消息引用', 6).slice(0, 3)).toEqual([
+      86050, 86091, 86213,
+    ])
+    expect(selectRelevantReportAnchors(vm, '话题18 在说什么', 6).slice(0, 3)).toEqual([
+      86050, 86091, 86213,
+    ])
+    expect(selectRelevantReportAnchors(vm, '引用 #86213', 6)[0]).toBe(86213)
+  })
+
+  it('supports pinQuote with guild isolation and recalled guard, and delegates FollowupService to Agent', async () => {
+    const dir = await makeTempDir()
+    const db = new SqliteDatabase(path.join(dir, 'yttrium-pin.db'))
+    runMigrations(db)
+    const repo = new YttriumRepository(db)
+
+    const targetMsg: EnrichedMessage = {
+      seq: 86213,
+      guild_id: '1001',
+      msg_id: '2122034460',
+      message_seq: 219840,
+      channel_id: '1001',
+      self_id: '3644289697',
+      user_id: '3210065424',
+      timestamp: 1_798_565_194_000,
+      segments_json: '[]',
+      segments: [],
+      plain_text: '我是个没用的东西',
+      reply_to_msg_id: null,
+      reply_to_user_id: null,
+      reply_snapshot_json: null,
+      has_media: 0,
+      has_link: 0,
+      has_forward: 0,
+      has_file: 0,
+      is_bot: 0,
+      recalled: 0,
+      recalled_at: null,
+      recalled_by: null,
+      senderSnapshot: {
+        guild_id: '1001',
+        user_id: '3210065424',
+        card: '沉汐酱汁',
+        nickname: '沉汐',
+        role: 'member',
+        title: '',
+        first_seen: 1_798_565_194_000,
+        last_seen: 1_798_565_194_000,
+        avatar_sha256: null,
+      },
+    }
+    const otherGuildMsg: EnrichedMessage = {
+      ...targetMsg,
+      seq: 99999,
+      guild_id: '2002',
+      msg_id: '99999000',
+      plain_text: 'other guild private message',
+    }
+    const recalledMsg: EnrichedMessage = {
+      ...targetMsg,
+      seq: 86214,
+      msg_id: '2122034461',
+      recalled: 1,
+      plain_text: 'recalled line',
+    }
+
+    const mockIridium = {
+      getContextWindow: ({ seq }: { seq?: number }) => {
+        if (seq === 86213) return [targetMsg]
+        if (seq === 99999) return [otherGuildMsg]
+        if (seq === 86214) return [recalledMsg]
+        return []
+      },
+      searchMessageStats: () => ({
+        total: 1,
+        earliestTimestamp: targetMsg.timestamp,
+        latestTimestamp: targetMsg.timestamp,
+        byMonth: [],
+        byUser: [],
+      }),
+      queryMessages: () => [targetMsg],
+    } as unknown as IridiumServiceApi
+
+    repo.saveReport(
+      {
+        id: 'rpt_follow',
+        guildId: '1001',
+        guildName: '月池塘',
+        guildAvatarSha256: null,
+        reportType: 'daily',
+        periodFrom: 1_798_500_000_000,
+        periodTo: 1_798_580_000_000,
+        dateLabel: '2026-12-30',
+        title: '月池塘日报',
+        overview: '总览',
+        stats: {
+          totalMessages: 100,
+          activeUsers: 5,
+          topicCount: 1,
+          mediaCount: 0,
+          linkCount: 0,
+          forwardCount: 0,
+          fileCount: 0,
+          hourlyDistribution: Array(24).fill(0),
+          topSpeakers: [],
+          eventCounts: {},
+        },
+        topics: [
+          {
+            index: 18,
+            title: '深夜倾诉',
+            summary: '沉汐酱汁深夜倾诉。',
+            heatScore: 40,
+            participantCount: 2,
+            messageCount: 10,
+            startTs: targetMsg.timestamp,
+            endTs: targetMsg.timestamp + 60_000,
+            tags: ['倾诉'],
+            anchors: [86213],
+            quotes: [],
+            links: [],
+            media: [],
+          },
+        ],
+        misc: [],
+        model: 'test',
+        tzOffsetMinutes: 480,
+        createdAt: 1_798_580_000_000,
+        createdBy: null,
+      },
+    )
+
+    const delivery = repo.recordDelivery({
+      kind: 'report',
+      refId: 'rpt_follow',
+      sourceGuildId: '1001',
+      targetGuildId: '1001',
+      targetChannelId: '1001',
+      sentMsgIds: ['555'],
+      context: { reportId: 'rpt_follow' },
+    })
+
+    const toolOutputs: string[] = []
+    let callIdx = 0
+    const fetchFn = (async (_url: string, init?: RequestInit) => {
+      callIdx += 1
+      const body = JSON.parse(String(init?.body ?? '{}')) as {
+        messages?: Array<{ role: string; content?: string }>
+      }
+      if (callIdx === 2) {
+        const lastTools = (body.messages ?? []).filter((m) => m.role === 'tool').map((m) => m.content ?? '')
+        toolOutputs.push(...lastTools)
+        return new Response(
+          JSON.stringify({
+            model: 'test',
+            choices: [
+              {
+                message: {
+                  content: '已定位到沉汐酱汁在 01:26 的原话（#86213）。',
+                },
+              },
+            ],
+            usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+          }),
+          { status: 200 },
+        )
+      }
+      return new Response(
+        JSON.stringify({
+          model: 'test',
+          choices: [
+            {
+              message: {
+                content: null,
+                tool_calls: [
+                  { id: 'p1', type: 'function', function: { name: 'pinQuote', arguments: '{"seq":99999}' } },
+                  { id: 'p2', type: 'function', function: { name: 'pinQuote', arguments: '{"seq":86214}' } },
+                  {
+                    id: 'p3',
+                    type: 'function',
+                    function: { name: 'pinQuote', arguments: '{"seq":86213,"mode":"quote_only","note":"找到了原话"}' },
+                  },
+                ],
+              },
+            },
+          ],
+          usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+        }),
+        { status: 200 },
+      )
+    }) as unknown as typeof fetch
+
+    const llm = new LlmClient({
+      config: { default: { ...DEFAULT_CONFIG.llm.default, baseUrl: 'https://api.example.com/v1', apiKey: 'k' } },
+      fetchFn,
+    })
+    const agent = new AgenticSearchService({ iridium: mockIridium, repo, llm, config: DEFAULT_CONFIG.search })
+    const followup = new FollowupService({
+      iridium: mockIridium,
+      repo,
+      llm,
+      config: DEFAULT_CONFIG.followup,
+      agentSearch: agent,
+    })
+
+    const ans = await followup.answerFollowup({
+      delivery,
+      question: '沉汐酱汁的 我是个没用的东西 原始消息引用',
+    })
+    expect(toolOutputs.join('\n')).toContain('Access denied')
+    expect(toolOutputs.join('\n')).toContain('recalled')
+    expect(ans.agentResult).toBeDefined()
+    expect(ans.pinnedQuote?.seq).toBe(86213)
+    expect(ans.pinnedQuote?.msgId).toBe('2122034460')
+    expect(ans.pinnedQuote?.mode).toBe('quote_only')
+    expect(ans.pinnedQuote?.note).toBe('找到了原话')
+    expect(ans.citedSeqs).toContain(86213)
     db.close()
   })
 })
