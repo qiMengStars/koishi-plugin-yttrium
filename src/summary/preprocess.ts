@@ -99,16 +99,39 @@ export function formatTimeHm(timestamp: number, tzOffsetMinutes: number): string
 }
 
 export function formatDateLabel(from: number, to: number, tzOffsetMinutes: number): string {
-  const fmt = (ts: number) => {
+  const parts = (ts: number) => {
     const d = new Date(ts + tzOffsetMinutes * 60_000)
     const y = d.getUTCFullYear()
     const m = String(d.getUTCMonth() + 1).padStart(2, '0')
     const day = String(d.getUTCDate()).padStart(2, '0')
-    return `${y}-${m}-${day}`
+    const hh = d.getUTCHours()
+    const mm = d.getUTCMinutes()
+    const hhStr = String(hh).padStart(2, '0')
+    const mmStr = String(mm).padStart(2, '0')
+    return {
+      y,
+      hh,
+      mm,
+      dateStr: `${y}-${m}-${day}`,
+      mdStr: `${m}-${day}`,
+      hmStr: `${hhStr}:${mmStr}`,
+    }
   }
-  const start = fmt(from)
-  const end = fmt(to)
-  return start === end ? start : `${start} ~ ${end}`
+  const start = parts(from)
+  const end = parts(to)
+  const isFullCalendarBounds =
+    start.hh === 0 && start.mm === 0 && end.hh === 23 && end.mm === 59
+
+  if (start.dateStr === end.dateStr) {
+    return isFullCalendarBounds ? start.dateStr : `${start.dateStr} ${start.hmStr} ~ ${end.hmStr}`
+  }
+  if (isFullCalendarBounds) {
+    return `${start.dateStr} ~ ${end.dateStr}`
+  }
+  if (start.y === end.y) {
+    return `${start.dateStr} ${start.hmStr} ~ ${end.mdStr} ${end.hmStr}`
+  }
+  return `${start.dateStr} ${start.hmStr} ~ ${end.dateStr} ${end.hmStr}`
 }
 
 export function totalReactionCount(msg: EnrichedMessage): number {

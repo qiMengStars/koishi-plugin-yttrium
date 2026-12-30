@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { buildPageHtml, planTopicPages } from '../src/render/template'
 import { buildStandaloneHtml } from '../src/render/html-export'
 import { PuppeteerReportRenderer, RenderError } from '../src/render/puppeteer'
+import { formatDateLabel } from '../src/summary/preprocess'
 import { DEFAULT_CONFIG, type ReportViewModel } from '../src/types'
 
 const requireFromHere = createRequire(import.meta.url)
@@ -256,5 +257,52 @@ describe('Renderer & HTML export', () => {
     const pngFrag = buildImagePagesForwardFragment({ pages, imageFormat: 'png' })
     expect(pngFrag.children).toHaveLength(2)
     expect(pngFrag.children[0].children[1].attrs.src).toBe(`data:image/png;base64,${Buffer.from('png1').toString('base64')}`)
+  })
+
+  it('formats rolling date labels accurately and aligns sparkline axis and cross-day phase dividers', () => {
+    const tz = 480
+    const ts = (isoUtc8: string) => Date.parse(`${isoUtc8}+08:00`)
+
+    expect(formatDateLabel(ts('2026-12-30T00:00:00'), ts('2026-12-30T23:59:59'), tz)).toBe('2026-12-30')
+    expect(formatDateLabel(ts('2026-12-29T19:00:00'), ts('2026-12-30T18:59:59'), tz)).toBe('2026-12-29 19:00 ~ 12-30 18:59')
+    expect(formatDateLabel(ts('2026-12-30T12:00:00'), ts('2026-12-30T18:00:00'), tz)).toBe('2026-12-30 12:00 ~ 18:00')
+    expect(formatDateLabel(ts('2026-12-28T00:00:00'), ts('2026-12-30T23:59:59'), tz)).toBe('2026-12-28 ~ 2026-12-30')
+
+    // Rolling 24h window: 2026-12-29 19:00 ~ 12-30 18:59
+    const rollingVm = sampleVm()
+    rollingVm.periodFrom = ts('2026-12-29T19:00:00')
+    rollingVm.periodTo = ts('2026-12-30T18:59:59')
+    rollingVm.dateLabel = formatDateLabel(rollingVm.periodFrom, rollingVm.periodTo, tz)
+    rollingVm.stats.hourlyDistribution = Array.from({ length: 24 }, (_, h) => (h === 22 ? 50 : h === 10 ? 12 : 1))
+    rollingVm.topics = [
+      { ...rollingVm.topics[0], index: 1, title: '晚间话题', startTs: ts('2026-12-29T20:10:00'), endTs: ts('2026-12-29T21:00:00') },
+      { ...rollingVm.topics[0], index: 2, title: '凌晨话题', startTs: ts('2026-12-30T01:20:00'), endTs: ts('2026-12-30T02:00:00') },
+      { ...rollingVm.topics[0], index: 3, title: '上午话题', startTs: ts('2026-12-30T10:15:00'), endTs: ts('2026-12-30T11:00:00') },
+    ]
+    const rollingHtml = buildPageHtml(rollingVm, {}, [0, 1, 2], 1, 1)
+    expect(rollingHtml).toContain('2026-12-29 19:00 ~ 12-30 18:59')
+    expect(rollingHtml).toContain('<span>19:00</span><span>01:00</span><span>07:00</span><span>13:00</span><span>18:59</span>')
+    expect(rollingHtml).toContain('spark-midnight-sep')
+    expect(rollingHtml).toContain('峰值 22:00 · 50 条')
+    expect(rollingHtml).toContain('12-29 傍晚与晚间 · 18:00–23:59')
+    expect(rollingHtml).toContain('12-30 深夜 · 00:00–05:59')
+    expect(rollingHtml).toContain('12-30 上午 · 06:00–11:59')
+
+    // Short 6h sub-day window
+    const shortVm = sampleVm()
+    shortVm.periodFrom = ts('2026-12-30T12:00:00')
+    shortVm.periodTo = ts('2026-12-30T18:00:00')
+    const shortHtml = buildPageHtml(shortVm, {}, [0], 1, 1)
+    expect(shortHtml).toContain('时段活跃节奏（12:00–18:00）')
+    expect(shortHtml).toContain('<span>12:00</span>')
+    expect(shortHtml).toContain('<span>18:00</span>')
+
+    // Multi-day window (> 25h) keeps 00:00..23:59 with aggregate title
+    const multiVm = sampleVm()
+    multiVm.periodFrom = ts('2026-12-28T00:00:00')
+    multiVm.periodTo = ts('2026-12-30T23:59:59')
+    const multiHtml = buildPageHtml(multiVm, {}, [0], 1, 1)
+    expect(multiHtml).toContain('各时段活跃分布')
+    expect(multiHtml).toContain('<span>00:00</span><span>06:00</span><span>12:00</span><span>18:00</span><span>23:59</span>')
   })
 })

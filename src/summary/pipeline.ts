@@ -912,7 +912,9 @@ export class SummaryPipeline {
         avatarSha256: avatarByUserId.get(s.userId) ?? null,
       }))
 
-    const reportId = `rpt_${input.guildId}_${dateLabel.replace(/[^0-9]/g, '')}_${crypto.randomBytes(3).toString('hex')}`
+    const endShifted = new Date(input.to + config.tzOffsetMinutes * 60_000)
+    const dateSlug = `${endShifted.getUTCFullYear()}${String(endShifted.getUTCMonth() + 1).padStart(2, '0')}${String(endShifted.getUTCDate()).padStart(2, '0')}`
+    const reportId = `rpt_${input.guildId}_${dateSlug}_${crypto.randomBytes(3).toString('hex')}`
     const viewModel: ReportViewModel = {
       id: reportId,
       guildId: input.guildId,

@@ -279,6 +279,83 @@ describe('Phase 2 modules', () => {
     expect(calls.some((c) => c.action.includes('create_'))).toBe(false)
   })
 
+  it('prefers batch upload_images_to_qun_album for multi-page uploads and falls back only on unsupported action', async () => {
+    const pages: RenderedPage[] = [
+      { index: 1, total: 2, width: 420, height: 800, png: Buffer.from('p1'), webp: Buffer.from('w1') },
+      { index: 2, total: 2, width: 420, height: 800, png: Buffer.from('p2'), webp: Buffer.from('w2') },
+    ]
+    const albumListResp = {
+      retcode: 0,
+      data: { album_list: [{ album_id: 'alb_1', album_name: '群分析' }] },
+    }
+
+    // 1. Batch action supported -> single call with files array
+    const batchCalls: Array<{ action: string; params?: Record<string, unknown> }> = []
+    const batchInternal = {
+      _request: vi.fn(async (action: string, params?: Record<string, unknown>) => {
+        batchCalls.push({ action, params })
+        if (action === 'get_group_album_list') return albumListResp
+        return { retcode: 0, data: { count: 2 } }
+      }),
+    }
+    const batchRes = await uploadImagesToGroupAlbum(batchInternal, {
+      guildId: '1001',
+      albumId: 'alb_1',
+      pages,
+      paceDelayMs: 0,
+    })
+    expect(batchRes).toMatchObject({ ok: true, albumId: 'alb_1', uploadedCount: 2 })
+    expect(batchCalls.map((c) => c.action)).toEqual(['get_group_album_list', 'upload_images_to_qun_album'])
+    expect(batchCalls[1].params?.files).toEqual([
+      `base64://${pages[0].webp.toString('base64')}`,
+      `base64://${pages[1].webp.toString('base64')}`,
+    ])
+
+    // 2. Batch action returns 1404 -> falls back to paced sequential single-image calls
+    const fbCalls: string[] = []
+    const fbInternal = {
+      _request: vi.fn(async (action: string) => {
+        fbCalls.push(action)
+        if (action === 'get_group_album_list') return albumListResp
+        if (action === 'upload_images_to_qun_album') return { retcode: 1404, message: 'not found' }
+        return { retcode: 0, data: null }
+      }),
+    }
+    const fbRes = await uploadImagesToGroupAlbum(fbInternal, {
+      guildId: '1001',
+      albumId: 'alb_1',
+      pages,
+      paceDelayMs: 0,
+    })
+    expect(fbRes).toMatchObject({ ok: true, albumId: 'alb_1', uploadedCount: 2 })
+    expect(fbCalls).toEqual([
+      'get_group_album_list',
+      'upload_images_to_qun_album',
+      'upload_image_to_qun_album',
+      'upload_image_to_qun_album',
+    ])
+
+    // 3. Batch action fails with real upload error -> does NOT retry/double-upload sequentially
+    const errCalls: string[] = []
+    const errInternal = {
+      _request: vi.fn(async (action: string) => {
+        errCalls.push(action)
+        if (action === 'get_group_album_list') return albumListResp
+        if (action === 'upload_images_to_qun_album') return { retcode: 500, message: 'upload slice failed' }
+        return { retcode: 0, data: null }
+      }),
+    }
+    const errRes = await uploadImagesToGroupAlbum(errInternal, {
+      guildId: '1001',
+      albumId: 'alb_1',
+      pages,
+      paceDelayMs: 0,
+    })
+    expect(errRes.ok).toBe(false)
+    expect(errRes.reason).toBe('upload_failed')
+    expect(errCalls).toEqual(['get_group_album_list', 'upload_images_to_qun_album'])
+  })
+
   it('handles personal catchup reusing report topics and quote follow-up anti-false-trigger guards', async () => {
     const db = new SqliteDatabase(':memory:')
     runMigrations(db)

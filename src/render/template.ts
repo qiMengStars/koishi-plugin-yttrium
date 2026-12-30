@@ -182,6 +182,13 @@ export const EDITORIAL_BASE_CSS = `
     min-height: 3px;
   }
   .spark-bar.peak { background: var(--accent); }
+  .spark-midnight-sep {
+    width: 1px;
+    height: 100%;
+    background: repeating-linear-gradient(to bottom, #B4C0CE 0 3px, transparent 3px 6px);
+    flex: 0 0 1px;
+    margin: 0 1px;
+  }
   .sparkline-axis {
     display: flex;
     justify-content: space-between;
@@ -904,12 +911,35 @@ export const EDITORIAL_BASE_CSS = `
   }
 `
 
-function getDayPhase(ts: number, tzOffsetMinutes: number): { key: string; label: string } {
+function formatShiftedDateKey(ts: number, tzOffsetMinutes: number): { dateKey: string; md: string } {
+  const d = new Date(ts + tzOffsetMinutes * 60_000)
+  const y = d.getUTCFullYear()
+  const m = String(d.getUTCMonth() + 1).padStart(2, '0')
+  const day = String(d.getUTCDate()).padStart(2, '0')
+  return { dateKey: `${y}-${m}-${day}`, md: `${m}-${day}` }
+}
+
+function getDayPhase(
+  ts: number,
+  tzOffsetMinutes: number,
+  showDatePrefix = false,
+): { key: string; label: string } {
   const h = new Date(ts + tzOffsetMinutes * 60_000).getUTCHours()
-  if (h < 6) return { key: 'night', label: '深夜 · 00:00–05:59' }
-  if (h < 12) return { key: 'morning', label: '上午 · 06:00–11:59' }
-  if (h < 18) return { key: 'afternoon', label: '午间与午后 · 12:00–17:59' }
-  return { key: 'evening', label: '傍晚与晚间 · 18:00–23:59' }
+  let baseKey = 'evening'
+  let baseLabel = '傍晚与晚间 · 18:00–23:59'
+  if (h < 6) {
+    baseKey = 'night'
+    baseLabel = '深夜 · 00:00–05:59'
+  } else if (h < 12) {
+    baseKey = 'morning'
+    baseLabel = '上午 · 06:00–11:59'
+  } else if (h < 18) {
+    baseKey = 'afternoon'
+    baseLabel = '午间与午后 · 12:00–17:59'
+  }
+  if (!showDatePrefix) return { key: baseKey, label: baseLabel }
+  const { md } = formatShiftedDateKey(ts, tzOffsetMinutes)
+  return { key: `${md}:${baseKey}`, label: `${md} ${baseLabel}` }
 }
 
 /**
@@ -1135,30 +1165,84 @@ export function renderProseWithInlineAvatars(
   return out.join('')
 }
 
-function renderSparkline(hourly: number[]): string {
+function renderSparkline(vm: ReportViewModel): string {
+  const hourly = vm.stats.hourlyDistribution
   const buckets = hourly.length === 24 ? hourly : new Array<number>(24).fill(0)
-  const max = Math.max(1, ...buckets)
-  let peakHour = 0
-  for (let h = 1; h < 24; h += 1) {
-    if (buckets[h] > buckets[peakHour]) peakHour = h
+  const pad2 = (n: number) => String(n).padStart(2, '0')
+  const tzOffsetMs = vm.tzOffsetMinutes * 60_000
+  const spanMs = Math.max(0, vm.periodTo - vm.periodFrom)
+  const startDate = new Date(vm.periodFrom + tzOffsetMs)
+  const endDate = new Date(vm.periodTo + tzOffsetMs)
+  const startHour = startDate.getUTCHours()
+  const endHour = endDate.getUTCHours()
+  const startHm = `${pad2(startHour)}:${pad2(startDate.getUTCMinutes())}`
+  const endHm = `${pad2(endHour)}:${pad2(endDate.getUTCMinutes())}`
+
+  let hours: number[]
+  let axisLabels: string[]
+  let titleText: string
+  let markMidnight = false
+
+  if (spanMs > 18 * 3600_000 && spanMs <= 25 * 3600_000 && startHour !== 0) {
+    // Rolling ~24h window crossing midnight (e.g. 19:00 -> next day 18:59)
+    hours = Array.from({ length: 24 }, (_, i) => (startHour + i) % 24)
+    axisLabels = [0, 6, 12, 18].map((off) => `${pad2((startHour + off) % 24)}:00`).concat([endHm])
+    titleText = '24h 活跃节奏'
+    markMidnight = true
+  } else if (spanMs > 0 && spanMs <= 18 * 3600_000) {
+    // Short sub-day window
+    const count = Math.min(24, Math.max(1, ((endHour - startHour + 24) % 24) + 1))
+    hours = Array.from({ length: count }, (_, i) => (startHour + i) % 24)
+    if (hours.length === 1) {
+      axisLabels = startHm === endHm ? [startHm] : [startHm, endHm]
+    } else if (hours.length === 2) {
+      axisLabels = [startHm, endHm]
+    } else {
+      const tickCount = Math.min(5, hours.length)
+      const indices = new Set<number>()
+      for (let t = 0; t < tickCount; t += 1) {
+        indices.add(Math.round((t * (hours.length - 1)) / (tickCount - 1)))
+      }
+      axisLabels = [...indices]
+        .sort((a, b) => a - b)
+        .map((idx, pos, arr) =>
+          pos === 0 ? startHm : pos === arr.length - 1 ? endHm : `${pad2(hours[idx])}:00`,
+        )
+    }
+    titleText = `时段活跃节奏（${startHm}–${endHm}）`
+    markMidnight = true
+  } else {
+    hours = Array.from({ length: 24 }, (_, i) => i)
+    axisLabels = ['00:00', '06:00', '12:00', '18:00', '23:59']
+    titleText = spanMs > 25 * 3600_000 ? '各时段活跃分布' : '24h 活跃节奏'
+    markMidnight = false
+  }
+
+  const max = Math.max(1, ...hours.map((h) => buckets[h] ?? 0))
+  let peakHour = hours[0] ?? 0
+  for (const h of hours) {
+    if ((buckets[h] ?? 0) > (buckets[peakHour] ?? 0)) peakHour = h
   }
   const peakVal = buckets[peakHour] ?? 0
-  const bars = buckets
-    .map((v) => {
+  const bars = hours
+    .map((h, idx) => {
+      const v = buckets[h] ?? 0
       const pct = v === 0 ? 7 : Math.max(10, Math.round((v / max) * 100))
       const cls = v >= max * 0.75 && v > 0 ? 'spark-bar peak' : 'spark-bar'
-      return `<div class="${cls}" style="height:${pct}%"></div>`
+      const sep = markMidnight && idx > 0 && h === 0 ? '<div class="spark-midnight-sep" aria-hidden="true"></div>' : ''
+      return `${sep}<div class="${cls}" style="height:${pct}%"></div>`
     })
     .join('')
   const peakTag =
     peakVal > 0
-      ? `<span class="sparkline-peak">峰值 ${String(peakHour).padStart(2, '0')}:00 · ${peakVal} 条</span>`
+      ? `<span class="sparkline-peak">峰值 ${pad2(peakHour)}:00 · ${peakVal} 条</span>`
       : ''
+  const axisHtml = axisLabels.map((lbl) => `<span>${escapeHtml(lbl)}</span>`).join('')
   return `
     <div class="sparkline-wrap">
-      <div class="sparkline-head"><span>24h 活跃节奏</span>${peakTag}</div>
+      <div class="sparkline-head"><span>${escapeHtml(titleText)}</span>${peakTag}</div>
       <div class="sparkline-bars">${bars}</div>
-      <div class="sparkline-axis"><span>00:00</span><span>06:00</span><span>12:00</span><span>18:00</span><span>23:59</span></div>
+      <div class="sparkline-axis">${axisHtml}</div>
     </div>
   `
 }
@@ -1205,7 +1289,7 @@ export function renderMastheadHtml(
         <div class="metric-box"><div class="metric-val">${vm.stats.activeUsers}</div><div class="metric-lbl">活跃群友</div></div>
         <div class="metric-box"><div class="metric-val">${vm.stats.topicCount}</div><div class="metric-lbl">话题数</div></div>
       </div>
-      ${renderSparkline(vm.stats.hourlyDistribution)}
+      ${renderSparkline(vm)}
       ${renderTopSpeakersStrip(vm, mediaMap)}
     </header>
   `
@@ -1583,9 +1667,14 @@ export function renderCardSlotsHtml(
   const mainTopics = rawMain.length > 0 ? rawMain : vm.topics
   const briefTopics = rawMain.length > 0 ? vm.topics.filter((t) => t.tier === 'brief') : []
 
+  const isCrossDay =
+    vm.periodTo > vm.periodFrom &&
+    formatShiftedDateKey(vm.periodFrom, vm.tzOffsetMinutes).dateKey !==
+      formatShiftedDateKey(vm.periodTo, vm.tzOffsetMinutes).dateKey
+
   let lastPhase = ''
   mainTopics.forEach((topic, idx) => {
-    const phase = getDayPhase(topic.startTs, vm.tzOffsetMinutes)
+    const phase = getDayPhase(topic.startTs, vm.tzOffsetMinutes, isCrossDay)
     const divider =
       phase.key !== lastPhase && mainTopics.length >= 3
         ? `<div class="phase-divider">${escapeHtml(phase.label)}</div>`

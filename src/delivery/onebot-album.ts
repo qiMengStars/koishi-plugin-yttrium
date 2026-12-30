@@ -52,10 +52,29 @@ async function fetchAlbumList(internal: OneBotInternalLike, groupId: string): Pr
   }
 }
 
+function isUnsupportedBatchActionError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err)
+  return /1404|not found|unsupported|unknown action|not exist/i.test(msg)
+}
+
+function encodePageBase64(page: RenderedPage, imageFormat?: SendImageFormat): string {
+  const usePng = imageFormat === 'png' || (page.webp.length === 0 && page.png.length > 0)
+  const buf = usePng ? page.png : page.webp
+  return `base64://${buf.toString('base64')}`
+}
+
+async function sleepMs(ms: number): Promise<void> {
+  if (ms <= 0) return
+  await new Promise((resolve) => setTimeout(resolve, ms))
+}
+
 /**
- * Uploads rendered PNG pages into an EXISTING group album via base64:// so it
+ * Uploads rendered pages into an EXISTING group album via base64:// so it
  * works cleanly across Docker/host container boundaries (SnowLuma does not
  * support create_group_album / create_qun_album — returns 1404).
+ * When 2+ pages are uploaded, prefers batch `upload_images_to_qun_album`
+ * and gracefully falls back to sequential `upload_image_to_qun_album` if the
+ * adapter does not expose the batch extension.
  */
 export async function uploadImagesToGroupAlbum(
   internal: OneBotInternalLike | undefined,
@@ -65,6 +84,7 @@ export async function uploadImagesToGroupAlbum(
     albumName?: string
     pages: RenderedPage[]
     imageFormat?: SendImageFormat
+    paceDelayMs?: number
   },
 ): Promise<AlbumUploadResult> {
   if (!internal || typeof internal._request !== 'function') {
@@ -112,17 +132,43 @@ export async function uploadImagesToGroupAlbum(
   const albumId = String(matched.album_id ?? matched.id ?? '').trim()
   const albumName = String(matched.album_name ?? matched.name ?? albumId)
   const groupIdParam = Number.isFinite(Number(options.guildId)) ? Number(options.guildId) : options.guildId
+  const paceDelayMs = options.paceDelayMs ?? 1000
+  const files = options.pages.map((page) => encodePageBase64(page, options.imageFormat))
+
+  if (files.length >= 2) {
+    try {
+      const res = await internal._request('upload_images_to_qun_album', {
+        group_id: groupIdParam,
+        album_id: albumId,
+        album_name: albumName,
+        files,
+      })
+      unwrapOneBotData(res)
+      return { ok: true, albumId, albumName, uploadedCount: files.length }
+    } catch (err) {
+      if (!isUnsupportedBatchActionError(err)) {
+        return {
+          ok: false,
+          albumId,
+          albumName,
+          uploadedCount: 0,
+          reason: 'upload_failed',
+          message: `批量上传群相册「${albumName}」失败：${err instanceof Error ? err.message : String(err)}`,
+        }
+      }
+      // Adapter does not expose batch action; fall back to paced sequential uploads
+    }
+  }
 
   let uploadedCount = 0
   try {
-    for (const page of options.pages) {
-      const usePng = options.imageFormat === 'png' || (page.webp.length === 0 && page.png.length > 0)
-      const buf = usePng ? page.png : page.webp
+    for (let i = 0; i < files.length; i += 1) {
+      if (i > 0) await sleepMs(paceDelayMs)
       const res = await internal._request('upload_image_to_qun_album', {
         group_id: groupIdParam,
         album_id: albumId,
         album_name: albumName,
-        file: `base64://${buf.toString('base64')}`,
+        file: files[i],
       })
       unwrapOneBotData(res)
       uploadedCount += 1
