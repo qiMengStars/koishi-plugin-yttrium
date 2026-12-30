@@ -1,6 +1,6 @@
 {
   "name": "koishi-plugin-yttrium",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Group chat insights, topic-cohesive summaries, and hybrid history search plugin powered by ctx.iridium",
   "main": "./dist/index.js",
   "module": "./dist/index.mjs",
